@@ -32,9 +32,9 @@ echo "Output: $OUTPUT_DIR"
 mkdir -p "$OUTPUT_DIR"
 
 # 构建标志
-LDFLAGS="-X github.com/binrclab/headcni/cmd/headcni-daemon/command.Version=$VERSION"
-LDFLAGS="$LDFLAGS -X github.com/binrclab/headcni/cmd/headcni-daemon/command.BuildDate=$BUILD_DATE"
-LDFLAGS="$LDFLAGS -X github.com/binrclab/headcni/cmd/headcni-daemon/command.GitCommit=$GIT_COMMIT"
+LDFLAGS="-X binrc.com/headcni/cmd/headcni-daemon/command.Version=$VERSION"
+LDFLAGS="$LDFLAGS -X binrc.com/headcni/cmd/headcni-daemon/command.BuildDate=$BUILD_DATE"
+LDFLAGS="$LDFLAGS -X binrc.com/headcni/cmd/headcni-daemon/command.GitCommit=$GIT_COMMIT"
 LDFLAGS="$LDFLAGS -s -w" # 去除调试信息，减小二进制大小
 
 # 构建二进制文件

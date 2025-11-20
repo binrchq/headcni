@@ -72,6 +72,7 @@ type NodeInterface interface {
 
 	// 特殊操作
 	GetPodCIDR(name string) (string, error)
+	GetPodCIDRv6(name string) (string, error)
 	GetAllPodCIDRs() ([]string, error)
 	UpdateAnnotations(name string, annotations map[string]string) error
 	UpdateLabels(name string, labels map[string]string) error

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/binrclab/headcni/cmd/daemon/config"
-	"github.com/binrclab/headcni/pkg/logging"
-	"github.com/binrclab/yamlc"
+	"binrc.com/headcni/cmd/daemon/config"
+	"binrc.com/headcni/pkg/logging"
+	"binrc.com/pkg/yamlc"
 	"gopkg.in/yaml.v3"
 )
 
@@ -19,7 +19,7 @@ import (
 type CNIPlugin struct {
 	CNIVersion    string                   `json:"cniVersion,omitempty"`
 	Name          string                   `json:"name,omitempty"`
-	Type          string                   `json:"type,omitempty"`
+	Type          *string                  `json:"type,omitempty"` // 使用指针，nil 时不序列化
 	Plugins       []map[string]interface{} `json:"plugins,omitempty"`
 	IPAM          map[string]interface{}   `json:"ipam,omitempty"`
 	SubnetFile    string                   `json:"subnetFile,omitempty"`
@@ -194,8 +194,9 @@ func (cm *CNIConfigManager) GenerateConfigList(localCIDR string, cfg *config.Con
 	var cniPlugins []map[string]interface{}
 
 	// 将 headcniPlugin 转换为 map[string]interface{}
+	headcniType := "headcni"
 	headcniPluginBytes, err := json.Marshal(CNIPlugin{
-		Type: "headcni",
+		Type: &headcniType,
 		Delegate: &Delegate{
 			HairpinMode:      true,
 			IsDefaultGateway: true,
@@ -258,7 +259,8 @@ func (cm *CNIConfigManager) GenerateConfigList(localCIDR string, cfg *config.Con
 	configList := &CNIPlugin{
 		CNIVersion: "1.0.0",
 		Name:       "cbr0",
-		Plugins:    cniPlugins,
+		// Type 字段保持为 nil，链模式不需要 type 字段
+		Plugins: cniPlugins,
 	}
 
 	return configList, cniEnv, nil

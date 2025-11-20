@@ -20,7 +20,7 @@ RUN case ${TARGETARCH} in \
         *) echo "Unsupported architecture: ${TARGETARCH}" && exit 1 ;; \
     esac && \
     echo "Downloading binary for ${TARGETOS}/${TARGETARCH} (${ARCH})" && \
-    curl -L -o /tmp/headcni.tar.gz https://github.com/binrclab/headcni-plugin/releases/download/v1.0.0/headcni-${TARGETOS}-${ARCH}.tar.gz && \
+    curl -L -o /tmp/headcni.tar.gz https://binrc.com/headcni-plugin/releases/download/v1.0.0/headcni-${TARGETOS}-${ARCH}.tar.gz && \
     tar -xzf /tmp/headcni.tar.gz -C /opt/cni/bin && \
     rm /tmp/headcni.tar.gz && \
     chmod +x /opt/cni/bin/headcni

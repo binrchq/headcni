@@ -182,3 +182,58 @@ func logWithCaller(level, template string, args ...interface{}) {
 	prefix := fmt.Sprintf("[%s] %s:%d: ", level, path.Base(file), line)
 	log.Printf(prefix+template, args...)
 }
+
+// 添加缺失的日志函数
+func Debug(msg string) {
+	if globalLogger != nil {
+		globalLogger.Debug(msg)
+	} else {
+		logWithCaller("DEBUG", msg)
+	}
+}
+
+func Info(msg string) {
+	if globalLogger != nil {
+		globalLogger.Info(msg)
+	} else {
+		logWithCaller("INFO", msg)
+	}
+}
+
+func Warn(msg string) {
+	if globalLogger != nil {
+		globalLogger.Warn(msg)
+	} else {
+		logWithCaller("WARN", msg)
+	}
+}
+
+func Error(msg string) {
+	if globalLogger != nil {
+		globalLogger.Error(msg)
+	} else {
+		logWithCaller("ERROR", msg)
+	}
+}
+
+// V 返回一个日志级别检查器
+func V(level int) *Verbose {
+	return &Verbose{level: level}
+}
+
+// Verbose 日志级别检查器
+type Verbose struct {
+	level int
+}
+
+// Infof 在指定级别输出信息日志
+func (v *Verbose) Infof(template string, args ...interface{}) {
+	if v.level <= 1 { // 简化实现，实际应该根据配置判断
+		Infof(template, args...)
+	}
+}
+
+// Warningf 输出警告日志
+func Warningf(template string, args ...interface{}) {
+	Warnf(template, args...)
+}

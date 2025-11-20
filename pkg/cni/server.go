@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/binrclab/headcni/pkg/logging"
+	"binrc.com/headcni/pkg/logging"
 )
 
 // Server 是 CNI 服务器（使用函数回调，去掉 Handler 接口以简化结构）

@@ -11,9 +11,9 @@ import (
 	"go.uber.org/zap/zapcore"
 	"k8s.io/klog/v2"
 
-	"github.com/binrclab/headcni/cmd/daemon/config"
-	"github.com/binrclab/headcni/pkg/daemon"
-	"github.com/binrclab/headcni/pkg/logging"
+	"binrc.com/headcni/cmd/daemon/config"
+	"binrc.com/headcni/pkg/daemon"
+	"binrc.com/headcni/pkg/logging"
 )
 
 // CommandStats 命令执行统计

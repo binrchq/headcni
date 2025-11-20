@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Config 表示 HeadCNI 的完整配置
@@ -68,12 +69,23 @@ type NetworkConfig struct {
 	MTU                 int           `yaml:"mtu"`
 	EnableIPv6          bool          `yaml:"enableIPv6"`
 	EnableNetworkPolicy bool          `yaml:"enableNetworkPolicy"`
+	FirewallBackend     string        `yaml:"firewallBackend"` // 防火墙后端: "iptables" 或 "nftables"
+	LeaseConfig         LeaseConfig   `yaml:"lease"`           // 租期配置
 }
 
 // PodCIDRConfig Pod CIDR 配置
 type PodCIDRConfig struct {
 	Base    string `yaml:"base"`
 	PerNode string `yaml:"perNode"`
+}
+
+// LeaseConfig 租期配置
+type LeaseConfig struct {
+	TTL             string `yaml:"ttl"`             // 租期过期时间，如 "24h", "12h", "48h"
+	RenewalMargin   string `yaml:"renewalMargin"`   // 续期边距，如 "60m", "30m", "120m"
+	RenewalInterval string `yaml:"renewalInterval"` // 续期间隔，如 "1m", "30s"
+	MaxRetries      int    `yaml:"maxRetries"`      // 最大重试次数
+	RetryInterval   string `yaml:"retryInterval"`   // 重试间隔，如 "1m", "30s"
 }
 
 // IPAMConfig IPAM 配置
@@ -261,6 +273,13 @@ func DefaultConfig() (*Config, error) {
 			MTU:                 1280,
 			EnableIPv6:          false,
 			EnableNetworkPolicy: true,
+			LeaseConfig: LeaseConfig{
+				TTL:             "24h", // 默认24小时租期
+				RenewalMargin:   "60m", // 默认60分钟续期边距
+				RenewalInterval: "1m",  // 默认1分钟续期间隔
+				MaxRetries:      3,     // 默认最大重试3次
+				RetryInterval:   "1m",  // 默认1分钟重试间隔
+			},
 		},
 		IPAM: IPAMConfig{
 			Type:       "host-local",
@@ -351,4 +370,106 @@ func DefaultConfig() (*Config, error) {
 			},
 		},
 	}, nil
+}
+
+// Validate 验证配置的有效性
+func (c *Config) Validate() error {
+	if err := c.Network.LeaseConfig.Validate(); err != nil {
+		return fmt.Errorf("lease config validation failed: %w", err)
+	}
+	return nil
+}
+
+// Validate 验证租期配置的有效性
+func (lc *LeaseConfig) Validate() error {
+	// 验证TTL
+	if lc.TTL != "" {
+		if _, err := time.ParseDuration(lc.TTL); err != nil {
+			return fmt.Errorf("invalid TTL format '%s': %w", lc.TTL, err)
+		}
+	}
+
+	// 验证续期边距
+	if lc.RenewalMargin != "" {
+		if _, err := time.ParseDuration(lc.RenewalMargin); err != nil {
+			return fmt.Errorf("invalid renewal margin format '%s': %w", lc.RenewalMargin, err)
+		}
+	}
+
+	// 验证续期间隔
+	if lc.RenewalInterval != "" {
+		if _, err := time.ParseDuration(lc.RenewalInterval); err != nil {
+			return fmt.Errorf("invalid renewal interval format '%s': %w", lc.RenewalInterval, err)
+		}
+	}
+
+	// 验证重试间隔
+	if lc.RetryInterval != "" {
+		if _, err := time.ParseDuration(lc.RetryInterval); err != nil {
+			return fmt.Errorf("invalid retry interval format '%s': %w", lc.RetryInterval, err)
+		}
+	}
+
+	// 验证最大重试次数
+	if lc.MaxRetries < 0 {
+		return fmt.Errorf("max retries must be non-negative, got %d", lc.MaxRetries)
+	}
+
+	return nil
+}
+
+// GetTTLDuration 获取TTL的持续时间
+func (lc *LeaseConfig) GetTTLDuration() time.Duration {
+	if lc.TTL == "" {
+		return 24 * time.Hour // 默认24小时
+	}
+	duration, err := time.ParseDuration(lc.TTL)
+	if err != nil {
+		return 24 * time.Hour // 解析失败时返回默认值
+	}
+	return duration
+}
+
+// GetRenewalMarginDuration 获取续期边距的持续时间
+func (lc *LeaseConfig) GetRenewalMarginDuration() time.Duration {
+	if lc.RenewalMargin == "" {
+		return 60 * time.Minute // 默认60分钟
+	}
+	duration, err := time.ParseDuration(lc.RenewalMargin)
+	if err != nil {
+		return 60 * time.Minute // 解析失败时返回默认值
+	}
+	return duration
+}
+
+// GetRenewalIntervalDuration 获取续期间隔的持续时间
+func (lc *LeaseConfig) GetRenewalIntervalDuration() time.Duration {
+	if lc.RenewalInterval == "" {
+		return 1 * time.Minute // 默认1分钟
+	}
+	duration, err := time.ParseDuration(lc.RenewalInterval)
+	if err != nil {
+		return 1 * time.Minute // 解析失败时返回默认值
+	}
+	return duration
+}
+
+// GetRetryIntervalDuration 获取重试间隔的持续时间
+func (lc *LeaseConfig) GetRetryIntervalDuration() time.Duration {
+	if lc.RetryInterval == "" {
+		return 1 * time.Minute // 默认1分钟
+	}
+	duration, err := time.ParseDuration(lc.RetryInterval)
+	if err != nil {
+		return 1 * time.Minute // 解析失败时返回默认值
+	}
+	return duration
+}
+
+// GetMaxRetries 获取最大重试次数
+func (lc *LeaseConfig) GetMaxRetries() int {
+	if lc.MaxRetries <= 0 {
+		return 3 // 默认3次
+	}
+	return lc.MaxRetries
 }

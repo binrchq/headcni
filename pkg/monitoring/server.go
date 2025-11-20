@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/binrclab/headcni/cmd/daemon/config"
+	"binrc.com/headcni/cmd/daemon/config"
 )
 
 // Server 是监控服务器

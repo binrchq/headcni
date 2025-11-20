@@ -19,7 +19,7 @@
 package main
 
 import (
-    "github.com/binrclab/headcni/pkg/logging"
+    "binrc.com/headcni/pkg/logging"
     "go.uber.org/zap/zapcore"
 )
 

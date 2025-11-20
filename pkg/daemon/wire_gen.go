@@ -9,7 +9,7 @@ package daemon
 import (
 	"context"
 
-	"github.com/binrclab/headcni/cmd/daemon/config"
+	"binrc.com/headcni/cmd/daemon/config"
 	"github.com/google/wire"
 )
 

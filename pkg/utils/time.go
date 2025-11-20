@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/binrclab/headcni/pkg/logging"
+	"binrc.com/headcni/pkg/logging"
 )
 
 func ParseTimeout(timeout string) time.Duration {

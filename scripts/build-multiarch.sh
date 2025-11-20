@@ -102,16 +102,15 @@ build_platform() {
     # 记录构建开始时间
     local start_time=$(date +%s)
     
-    # 构建镜像到 buildx 缓存，不使用 --load 避免并发限制
+    # 构建镜像，不使用缓存确保重新构建
     if docker buildx build \
         --platform "$platform" \
         --tag "$image_tag" \
         --file .docker/Dockerfile.local \
         --progress=plain \
+        --no-cache \
         --build-arg TARGETOS=$(echo "$platform" | cut -d'/' -f1) \
         --build-arg TARGETARCH=$(echo "$platform" | cut -d'/' -f2) \
-        --cache-from type=local,src=/tmp/.buildx-cache \
-        --cache-to type=local,dest=/tmp/.buildx-cache,mode=max \
         . > "/tmp/headcni_build_${os_arch}.log" 2>&1; then
         
         # 计算构建时间
@@ -443,6 +442,19 @@ cleanup() {
     log_info "✓ 清理完成"
 }
 
+# 清理 buildx 缓存
+cleanup_cache() {
+    log_step "清理 buildx 缓存..."
+    
+    # 清理本地缓存
+    rm -rf /tmp/.buildx-cache 2>/dev/null || true
+    
+    # 清理 buildx 缓存
+    docker buildx prune -f 2>/dev/null || true
+    
+    log_info "✓ 缓存清理完成"
+}
+
 # 主函数
 main() {
     local action="${1:-all}"
@@ -451,6 +463,7 @@ main() {
         "all")
             log_step "开始完整的多架构构建流程..."
             check_dependencies
+            cleanup_cache
             setup_local_builder
             build_platforms_parallel
             export_images_from_cache
@@ -462,6 +475,7 @@ main() {
         "build")
             log_step "开始构建平台镜像..."
             check_dependencies
+            cleanup_cache
             setup_local_builder
             build_platforms_parallel
             export_images_from_cache
@@ -487,9 +501,14 @@ main() {
             cleanup
             log_info "✓ 清理完成"
             ;;
+        "cleanup-cache")
+            log_step "清理缓存..."
+            cleanup_cache
+            log_info "✓ 缓存清理完成"
+            ;;
         *)
             log_error "未知操作: $action"
-            echo "用法: $0 [all|build|push|manifest|verify|cleanup]"
+            echo "用法: $0 [all|build|push|manifest|verify|cleanup|cleanup-cache]"
             exit 1
             ;;
     esac

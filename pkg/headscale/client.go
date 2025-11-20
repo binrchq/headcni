@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/binrclab/headcni/cmd/daemon/config"
-	"github.com/binrclab/headcni/pkg/logging"
-	"github.com/binrclab/headcni/pkg/utils"
+	"binrc.com/headcni/cmd/daemon/config"
+	"binrc.com/headcni/pkg/logging"
+	"binrc.com/headcni/pkg/utils"
 	"github.com/hashicorp/go-retryablehttp"
 	"go.uber.org/zap"
 )

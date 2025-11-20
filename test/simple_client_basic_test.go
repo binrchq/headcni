@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/binrclab/headcni/pkg/backend/tailscale"
+	"binrc.com/headcni/pkg/backend/tailscale"
 )
 
 // TestSimpleClientBasic 测试 SimpleClient 的基本功能

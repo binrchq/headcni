@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/binrclab/headcni/pkg/constants"
+	"binrc.com/headcni/pkg/constants"
 	"tailscale.com/client/local"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"

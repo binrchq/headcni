@@ -8,10 +8,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/binrclab/headcni/pkg/cni"
-	"github.com/binrclab/headcni/pkg/constants"
-	"github.com/binrclab/headcni/pkg/headscale"
-	"github.com/binrclab/headcni/pkg/logging"
+	"binrc.com/headcni/pkg/cni"
+	"binrc.com/headcni/pkg/constants"
+	"binrc.com/headcni/pkg/headscale"
+	"binrc.com/headcni/pkg/logging"
 )
 
 // CNIService CNI 管理服务

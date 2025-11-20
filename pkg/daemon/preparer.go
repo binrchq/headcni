@@ -7,14 +7,19 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/binrclab/headcni/cmd/daemon/config"
-	"github.com/binrclab/headcni/pkg/backend/tailscale"
-	"github.com/binrclab/headcni/pkg/cni"
-	"github.com/binrclab/headcni/pkg/constants"
-	"github.com/binrclab/headcni/pkg/headscale"
-	"github.com/binrclab/headcni/pkg/k8s"
-	"github.com/binrclab/headcni/pkg/logging"
-	"github.com/binrclab/headcni/pkg/monitoring"
+	"binrc.com/headcni/cmd/daemon/config"
+	"binrc.com/headcni/pkg/backend/tailscale"
+	"binrc.com/headcni/pkg/cni"
+	"binrc.com/headcni/pkg/constants"
+	"binrc.com/headcni/pkg/headscale"
+	"binrc.com/headcni/pkg/ip"
+	"binrc.com/headcni/pkg/k8s"
+	"binrc.com/headcni/pkg/lease"
+	"binrc.com/headcni/pkg/logging"
+	"binrc.com/headcni/pkg/monitoring"
+	"binrc.com/headcni/pkg/runtables"
+	"binrc.com/headcni/pkg/runtables/iptables"
+	"binrc.com/headcni/pkg/runtables/nftables"
 )
 
 // Preparer 系统准备器，负责初始化和管理所有系统组件
@@ -30,6 +35,7 @@ type Preparer struct {
 	// 管理器
 	cniConfigManager *cni.CNIConfigManager
 	tailscaleService *tailscale.ServiceManager
+	runtablesManager runtables.Runtables
 
 	// 状态 (暂时简化，后续可以扩展)
 
@@ -111,7 +117,134 @@ func (p *Preparer) prepare() error {
 	// 7.注册全局健康器
 	p.registerServicesToHealthManager()
 
-	logging.Infof("All system components prepared successfully")
+	// 8. 初始化 traffic manager
+	backend := "iptables"
+	if p.config.Network.FirewallBackend != "" {
+		backend = p.config.Network.FirewallBackend
+	}
+	p.runtablesManager = newRuntablesManager(backend == "nftables")
+	//注册清理函数
+	p.addCleanup(func() error {
+		p.runtablesManager.CleanUp(context.Background())
+		return nil
+	})
+	//初始化
+	if err := p.runtablesManager.Init(context.Background()); err != nil {
+		return fmt.Errorf("failed to initialize runtables manager: %w", err)
+	}
+
+	// 设置 MASQUERADE 规则
+	logging.Infof("Setting up iptables MASQUERADE rules...")
+	if err := p.setupMasqRules(context.Background()); err != nil {
+		return fmt.Errorf("failed to setup masq rules: %w", err)
+	}
+	logging.Infof("✓ MASQUERADE rules setup successfully")
+
+	return nil
+}
+func (p *Preparer) setupMasqRules(ctx context.Context) error {
+	// 获取当前节点信息
+	node, err := p.k8sClient.GetCurrentNode()
+	if err != nil {
+		return fmt.Errorf("failed to get current node: %w", err)
+	}
+
+	// 获取节点的 Pod CIDR
+	currentPodCIDR, err := p.k8sClient.Nodes().GetPodCIDR(node.Name)
+	if err != nil {
+		return fmt.Errorf("failed to get pod CIDR: %w", err)
+	}
+
+	// 解析 IPv4 Pod CIDR
+	podCIDR, err := ip.ParseIP4Net(currentPodCIDR)
+	if err != nil {
+		return fmt.Errorf("failed to parse IPv4 pod CIDR: %w", err)
+	}
+
+	// 创建 lease 对象
+	currentLease := &lease.Lease{
+		Subnet: podCIDR, // 当前节点的 Pod CIDR
+	}
+
+	// 设置自定义过期时间
+	ttlDuration := p.config.Network.LeaseConfig.GetTTLDuration()
+	currentLease.SetExpiration(ttlDuration)
+	logging.Infof("Lease TTL set to: %v", ttlDuration)
+
+	// 如果配置了 IPv6，获取 IPv6 Pod CIDR
+	if p.config.Network.EnableIPv6 {
+		currentPodCIDRv6, err := p.k8sClient.Nodes().GetPodCIDRv6(node.Name)
+		if err != nil {
+			logging.Warnf("Failed to get IPv6 pod CIDR, continuing with IPv4 only: %v", err)
+		} else {
+			podCIDRv6, err := ip.ParseIP6Net(currentPodCIDRv6)
+			if err != nil {
+				logging.Warnf("Failed to parse IPv6 pod CIDR, continuing with IPv4 only: %v", err)
+			} else {
+				currentLease.IPv6Subnet = podCIDRv6 // 当前节点的 IPv6 Pod CIDR
+				logging.Infof("Using IPv6 pod CIDR: %s", podCIDRv6.String())
+			}
+		}
+	}
+
+	// 设置之前的网络配置（首次运行时为空）
+	prevNetwork := ip.IP4Net{}
+	prevIPv6Network := ip.IP6Net{}
+	prevSubnet := ip.IP4Net{}
+	prevIPv6Subnet := ip.IP6Net{}
+
+	// 解析配置中的 Pod CIDR（用于确定之前的网络配置）
+	podcidr := strings.Split(p.config.Network.PodCIDR.Base, ",")
+	if len(podcidr) == 0 {
+		return fmt.Errorf("failed to split pod CIDR")
+	}
+
+	// 解析 IPv4 Pod CIDR 作为之前的网络配置
+	if len(podcidr) > 0 && podcidr[0] != "" {
+		prevNetwork, err = ip.ParseIP4Net(podcidr[0])
+		if err != nil {
+			logging.Warnf("Failed to parse IPv4 pod CIDR from config: %v", err)
+		}
+	}
+
+	// 解析 IPv6 Pod CIDR 作为之前的网络配置（如果存在）
+	if len(podcidr) > 1 && podcidr[1] != "" {
+		if p.config.Network.EnableIPv6 {
+			prevIPv6Network, err = ip.ParseIP6Net(podcidr[1])
+			if err != nil {
+				logging.Warnf("Failed to parse IPv6 pod CIDR from config: %v", err)
+			}
+		}
+	}
+
+	// 获取续期配置
+	renewalInterval := p.config.Network.LeaseConfig.GetRenewalIntervalDuration()
+	renewalMargin := p.config.Network.LeaseConfig.GetRenewalMarginDuration()
+	maxRetries := p.config.Network.LeaseConfig.GetMaxRetries()
+	retryInterval := p.config.Network.LeaseConfig.GetRetryIntervalDuration()
+
+	// 记录续期配置信息
+	logging.Infof("Lease renewal config - TTL: %v, RenewalMargin: %v, RenewalInterval: %v, MaxRetries: %d, RetryInterval: %v",
+		ttlDuration, renewalMargin, renewalInterval, maxRetries, retryInterval)
+
+	// ✅ 关键修复：使用集群网络作为第一个参数，而不是当前节点的 Pod CIDR
+	clusterNetwork := prevNetwork         // 集群网络（从配置获取）
+	clusterIPv6Network := prevIPv6Network // IPv6 集群网络（从配置获取）
+
+	// 调用 SetupAndEnsureMasqRules
+	err = p.runtablesManager.SetupAndEnsureMasqRules(ctx,
+		clusterNetwork,     // ✅ 集群网络（用于 MASQ 规则的源地址匹配）
+		prevSubnet,         // ✅ 之前的子网（用于清理旧规则）
+		prevNetwork,        // ✅ 之前的网络
+		clusterIPv6Network, // ✅ IPv6 集群网络
+		prevIPv6Subnet,     // ✅ 之前的 IPv6 子网
+		prevIPv6Network,    // ✅ 之前的 IPv6 网络
+		currentLease,       // ✅ 当前租约（包含当前节点的 Pod CIDR）
+		int(renewalInterval.Seconds()))
+	if err != nil {
+		return fmt.Errorf("failed to setup masq rules: %w", err)
+	}
+
 	return nil
 }
 
@@ -237,6 +370,8 @@ func (p *Preparer) GetConfig() *config.Config { return p.config }
 
 // GetOldConfig 获取旧配置
 func (p *Preparer) GetOldConfig() *config.Config { return p.oldConfig }
+
+func (p *Preparer) GetRuntablesManager() runtables.Runtables { return p.runtablesManager }
 
 // Shutdown 优雅关闭所有组件
 func (p *Preparer) Shutdown(ctx context.Context) error {
@@ -539,4 +674,12 @@ func (p *Preparer) hasNetworkConfigChanges(changes []string) bool {
 		}
 	}
 	return false
+}
+
+func newRuntablesManager(useNftables bool) runtables.Runtables {
+	if useNftables {
+		return &nftables.NFTablesManager{}
+	} else {
+		return &iptables.IPTablesManager{}
+	}
 }

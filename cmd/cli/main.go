@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/binrclab/headcni/cmd/cli/commands"
+	"binrc.com/headcni/cmd/cli/commands"
 	"github.com/spf13/cobra"
 )
 
@@ -32,7 +32,7 @@ Features:
 • Multi-strategy IPAM support
 • MagicDNS integration
 
-For more information, visit: https://github.com/binrclab/headcni`,
+For more information, visit: https://binrc.com/headcni`,
 		Version: fmt.Sprintf("%s (commit: %s, built: %s)", version, commit, buildTime),
 		CompletionOptions: cobra.CompletionOptions{
 			DisableDefaultCmd: true,

@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/binrclab/headcni/pkg/constants"
-	"github.com/binrclab/headcni/pkg/logging"
-	"github.com/binrclab/headcni/pkg/monitoring"
+	"binrc.com/headcni/pkg/constants"
+	"binrc.com/headcni/pkg/logging"
+	"binrc.com/headcni/pkg/monitoring"
 )
 
 // MonitoringService 监控服务，实现 Service 接口

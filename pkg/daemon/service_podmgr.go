@@ -10,10 +10,10 @@ import (
 
 	coreV1 "k8s.io/api/core/v1"
 
-	"github.com/binrclab/headcni/pkg/constants"
-	"github.com/binrclab/headcni/pkg/headscale"
-	"github.com/binrclab/headcni/pkg/k8s"
-	"github.com/binrclab/headcni/pkg/logging"
+	"binrc.com/headcni/pkg/constants"
+	"binrc.com/headcni/pkg/headscale"
+	"binrc.com/headcni/pkg/k8s"
+	"binrc.com/headcni/pkg/logging"
 )
 
 // PodMonitoringService Pod 状态监听服务

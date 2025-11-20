@@ -691,6 +691,26 @@ func (nc *nodeClient) GetPodCIDR(name string) (string, error) {
 	return "", fmt.Errorf("no Pod CIDR found for node %s", name)
 }
 
+func (nc *nodeClient) GetPodCIDRv6(name string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	node, err := nc.Get(ctx, name)
+	if err != nil {
+		return "", err
+	}
+
+	// Look for IPv6 CIDRs in the PodCIDRs slice
+	// IPv6 addresses contain colons, IPv4 addresses don't
+	for _, cidr := range node.Spec.PodCIDRs {
+		if strings.Contains(cidr, ":") {
+			return cidr, nil
+		}
+	}
+
+	return "", nil
+}
+
 func (nc *nodeClient) GetAllPodCIDRs() ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

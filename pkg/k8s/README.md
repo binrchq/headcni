@@ -50,7 +50,7 @@ package main
 
 import (
     "fmt"
-    "github.com/binrclab/headcni/pkg/k8s"
+    "binrc.com/headcni/pkg/k8s"
 )
 
 func main() {

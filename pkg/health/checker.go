@@ -14,9 +14,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/binrclab/headcni/pkg/backend/tailscale"
-	"github.com/binrclab/headcni/pkg/ipam"
-	"github.com/binrclab/headcni/pkg/networking"
+	"binrc.com/headcni/pkg/backend/tailscale"
+	"binrc.com/headcni/pkg/ipam"
+	"binrc.com/headcni/pkg/networking"
 
 	"github.com/vishvananda/netlink"
 	"k8s.io/klog/v2"

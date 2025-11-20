@@ -9,8 +9,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/binrclab/headcni/cmd/daemon/config"
-	"github.com/binrclab/headcni/pkg/logging"
+	"binrc.com/headcni/cmd/daemon/config"
+	"binrc.com/headcni/pkg/logging"
 )
 
 // Daemon 是 HeadCNI 守护进程

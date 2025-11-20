@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/binrclab/headcni/pkg/logging"
+	"binrc.com/headcni/pkg/logging"
 	"github.com/vishvananda/netlink"
 	"tailscale.com/tsnet"
 )

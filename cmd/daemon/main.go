@@ -4,7 +4,7 @@
 package main
 
 import (
-	"github.com/binrclab/headcni/cmd/daemon/command"
+	"binrc.com/headcni/cmd/daemon/command"
 	"k8s.io/klog/v2"
 )
 

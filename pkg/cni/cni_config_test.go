@@ -8,9 +8,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/binrclab/headcni/cmd/daemon/config"
-	"github.com/binrclab/headcni/pkg/logging"
-	"github.com/binrclab/yamlc"
+	"binrc.com/headcni/cmd/daemon/config"
+	"binrc.com/headcni/pkg/logging"
+	"binrc.com/pkg/yamlc"
 )
 
 func TestGenerateConfigList(t *testing.T) {

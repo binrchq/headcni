@@ -1,12 +1,12 @@
-module github.com/binrclab/headcni
+module binrc.com/headcni
 
 go 1.24.4
 
 toolchain go1.24.6
 
 require (
-	github.com/binrclab/yamlc v0.0.0-20250828075026-fd528e911416
 	github.com/containernetworking/plugins v1.7.1
+	github.com/coreos/go-iptables v0.8.0
 	github.com/google/wire v0.6.0
 	github.com/hashicorp/go-retryablehttp v0.7.8
 	github.com/pkg/errors v0.9.1
@@ -21,6 +21,7 @@ require (
 	k8s.io/apimachinery v0.33.4
 	k8s.io/client-go v0.33.4
 	k8s.io/klog/v2 v2.130.1
+	sigs.k8s.io/knftables v0.0.18
 	tailscale.com v1.86.4
 )
 
@@ -28,6 +29,7 @@ require (
 	atomicgo.dev/cursor v0.2.0 // indirect
 	atomicgo.dev/keyboard v0.2.9 // indirect
 	atomicgo.dev/schedule v0.1.0 // indirect
+	binrc.com/pkg/yamlc v0.0.0-20251120031610-0a45d0ce3f74 // indirect
 	filippo.io/edwards25519 v1.1.0 // indirect
 	github.com/akutz/memconn v0.1.0 // indirect
 	github.com/alexbrainman/sspi v0.0.0-20231016080023-1a75b4708caa // indirect
@@ -49,7 +51,6 @@ require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/coder/websocket v1.8.12 // indirect
 	github.com/containerd/console v1.0.5 // indirect
-	github.com/coreos/go-iptables v0.8.0 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/dblohm7/wingoes v0.0.0-20240119213807-a09d6be7affa // indirect
 	github.com/digitalocean/go-smbios v0.0.0-20180907143718-390a4f403a8e // indirect

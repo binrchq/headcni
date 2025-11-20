@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/binrclab/headcni/pkg/logging"
+	"binrc.com/headcni/pkg/logging"
 )
 
 // Service 定义了可管理服务的接口
@@ -30,7 +30,7 @@ func NewServiceManager() *ServiceManager {
 	}
 }
 
-// RegisterService 注册一个服务
+// RegisterService 注册一个服务6
 func (sm *ServiceManager) RegisterService(svc Service) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()

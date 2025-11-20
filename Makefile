@@ -12,7 +12,7 @@ GO := go
 GOOS := $(shell go env GOOS)
 GOARCH := $(shell go env GOARCH)
 BUILD_DATE := $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
-GOFLAGS := -ldflags "-X github.com/binrclab/headcni/cmd/daemon/command.Version=$(VERSION) -X github.com/binrclab/headcni/cmd/daemon/command.BuildDate=$(BUILD_DATE) -X github.com/binrclab/headcni/cmd/daemon/command.GitCommit=$(GIT_COMMIT) -s -w"
+GOFLAGS := -ldflags "-X binrc.com/headcni/cmd/daemon/command.Version=$(VERSION) -X binrc.com/headcni/cmd/daemon/command.BuildDate=$(BUILD_DATE) -X binrc.com/headcni/cmd/daemon/command.GitCommit=$(GIT_COMMIT) -s -w"
 
 # 目录定义
 BIN_DIR := bin
@@ -38,10 +38,10 @@ DATA_DIR := /var/lib/cni/headcni
 SERVICE_NAME := headcni-daemon
 
 # Docker 相关变量
-DOCKER_IMAGE := headcni-plugin
-DOCKER_REGISTRY := binrclab
-DOCKER_NAMESPACE := headcni-plugin
-DOCKER_TAG := $(VERSION)
+DOCKER_IMAGE := headcni
+DOCKER_REGISTRY := docker.io
+DOCKER_NAMESPACE := binrc
+DOCKER_TAG := latest
 
 # 支持的架构
 SUPPORTED_ARCHS := linux/amd64 linux/arm64 linux/arm/v7 linux/arm/v8
@@ -188,6 +188,24 @@ docker-multiarch:
 	@echo -e "$(BLUE)[DOCKER]$(NC) 构建多架构 Docker 镜像..."
 	chmod +x ./scripts/build-multiarch.sh; \
 	./scripts/build-multiarch.sh all; 
+
+# 构建所有架构的 Docker 镜像推送
+.PHONY: docker-push-multiarch
+docker-push-multiarch:
+	@echo -e "$(BLUE)[DOCKER]$(NC) 构建所有架构的 Docker 镜像推送..."
+	docker buildx build  --platform linux/amd64,linux/arm64,linux/arm,linux/s390x,linux/ppc64le,linux/riscv64 -t $(DOCKER_REGISTRY)/$(DOCKER_NAMESPACE)/$(DOCKER_IMAGE):$(DOCKER_TAG) -f .docker/Dockerfile.flannel-style --build-arg TAG=$(DOCKER_TAG) --progress plain . --push
+
+# 构建所有架构的 Docker 镜像推送
+.PHONY: docker-oci-multiarch
+docker-oci-multiarch:
+	@echo -e "$(BLUE)[DOCKER]$(NC) 构建所有架构的 Docker OCI 镜像推送..."
+	docker buildx build  --platform linux/amd64,linux/arm64,linux/arm,linux/s390x,linux/ppc64le,linux/riscv64 -t $(DOCKER_REGISTRY)/$(DOCKER_NAMESPACE)/$(DOCKER_IMAGE):$(DOCKER_TAG) -f .docker/Dockerfile.flannel-style --build-arg TAG=$(DOCKER_TAG) -o type=oci,dest=dist/flannel_oci.tar --progress plain .
+
+# 构建所有架构的 Docker OCI 镜像推送
+.PHONY: docker-oci-multiarch-push
+docker-oci-multiarch-push:
+	@echo -e "$(BLUE)[DOCKER]$(NC) 构建所有架构的 Docker OCI 镜像推送..."
+	docker buildx build  --platform linux/amd64,linux/arm64,linux/arm,linux/s390x,linux/ppc64le,linux/riscv64 -t $(DOCKER_REGISTRY)/$(DOCKER_NAMESPACE)/$(DOCKER_IMAGE):$(DOCKER_TAG) -f .docker/Dockerfile.flannel-style --build-arg TAG=$(DOCKER_TAG) -o type=oci,dest=dist/flannel_oci.tar --progress plain . --push
 
 .PHONY: create-builder
 create-builder:

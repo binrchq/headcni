@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/binrclab/headcni/cmd/daemon/config"
-	"github.com/binrclab/headcni/pkg/backend/tailscale"
-	"github.com/binrclab/headcni/pkg/headscale"
+	"binrc.com/headcni/cmd/daemon/config"
+	"binrc.com/headcni/pkg/backend/tailscale"
+	"binrc.com/headcni/pkg/headscale"
 )
 
 // TestSimpleClientAutoMode 测试 SimpleClient 的 "auto" 模式功能
