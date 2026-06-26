@@ -1,44 +1,192 @@
-# Dockerfile
-# 多架构 HeadCNI 插件镜像构建文件
+# Build Stage - Multi-architecture build with Go 1.26
+FROM golang:alpine AS builder
 
-ARG TARGETARCH
+# Declare build arguments
 ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+ARG GOPROXY=https://goproxy.cn,direct
+ARG GOSUMDB=sum.golang.google.cn
+ARG VERSION=1.0.2
 
-FROM alpine:latest
+# Install build dependencies
+RUN apk update || true && \
+    apk add --no-cache \
+        git \
+        make \
+        curl \
+        ca-certificates \
+        bash \
+        gcc \
+        musl-dev \
+    && rm -rf /var/cache/apk/*
 
-# 安装运行时依赖
-RUN apk add --no-cache ca-certificates tzdata curl
+# Set Go environment
+ENV GOPROXY=$GOPROXY \
+    GOSUMDB=$GOSUMDB \
+    CGO_ENABLED=0
 
-# 创建必要的目录
-RUN mkdir -p /opt/cni/bin /etc/cni/net.d /var/lib/cni/headcni
+# Set working directory
+WORKDIR /app
 
-# 根据目标架构下载对应的二进制文件
-RUN case ${TARGETARCH} in \
-        amd64) ARCH=amd64 ;; \
-        arm64) ARCH=arm64 ;; \
-        arm) ARCH=armv7 ;; \
-        *) echo "Unsupported architecture: ${TARGETARCH}" && exit 1 ;; \
-    esac && \
-    echo "Downloading binary for ${TARGETOS}/${TARGETARCH} (${ARCH})" && \
-    curl -L -o /tmp/headcni.tar.gz https://binrc.com/headcni-plugin/releases/download/v1.0.0/headcni-${TARGETOS}-${ARCH}.tar.gz && \
-    tar -xzf /tmp/headcni.tar.gz -C /opt/cni/bin && \
-    rm /tmp/headcni.tar.gz && \
-    chmod +x /opt/cni/bin/headcni
+# Copy source code
+COPY . .
 
-# 设置工作目录
-WORKDIR /opt/cni
+# Tailscale is already included (tailscale-tune v1.100.0)
+RUN cd tailscale && \
+    echo "=== Tailscale version: v1.100.0 (fine-tuned)" && \
+    ls -la cmd/
 
-# 设置环境变量
-ENV NODE_NAME=headcni-node
-ENV CNI_PATH=/opt/cni/bin
-ENV CNI_CONFDIR=/etc/cni/net.d
+# Build main project binary (headcni-daemon)
+RUN echo "=== Building headcni-daemon for $TARGETOS/$TARGETARCH ===" && \
+    GOOS=$TARGETOS GOARCH=$TARGETARCH make build && \
+    ls -la bin/
 
-# 暴露端口
-EXPOSE 8080
+# Build CNI plugin (headcni) from headcni-plugin
+RUN echo "=== Building headcni CNI plugin ===" && \
+    cd /tmp && \
+    git clone --depth 1 https://github.com/binrchq/headcni-plugin.git && \
+    cd headcni-plugin && \
+    GOOS=$TARGETOS GOARCH=$TARGETARCH CGO_ENABLED=0 go build -o /app/bin/headcni . && \
+    echo "=== headcni CNI plugin built successfully ===" && \
+    ls -lh /app/bin/headcni
 
-# 设置入口点
-ENTRYPOINT ["/opt/cni/bin/headcni"]
+# Build IPAM plugin (headcni-ipam) from containernetworking/plugins
+RUN echo "=== Building headcni-ipam plugin ===" && \
+    cd /tmp && \
+    git clone --depth 1 --branch v1.3.0 https://github.com/containernetworking/plugins.git && \
+    cd plugins/plugins/ipam/host-local && \
+    GOOS=$TARGETOS GOARCH=$TARGETARCH CGO_ENABLED=0 go build -o /app/bin/headcni-ipam . && \
+    echo "=== headcni-ipam plugin built successfully ===" && \
+    ls -lh /app/bin/headcni-ipam
 
-# 健康检查
+# Build Tailscale binaries from fine-tuned version
+RUN cd tailscale && \
+    BRANCH_NAME="v1.100.0-fine-tuned" && \
+    COMMIT_HASH=$(git rev-parse HEAD 2>/dev/null || echo "v1.100.0") && \
+    echo "=== Building Tailscale for $TARGETOS/$TARGETARCH ===" && \
+    echo "    Version: $BRANCH_NAME" && \
+    echo "    Commit: $COMMIT_HASH" && \
+    GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
+        -ldflags "-X tailscale.com/version.shortStamp=$BRANCH_NAME \
+                  -X tailscale.com/version.longStamp=$BRANCH_NAME-$COMMIT_HASH \
+                  -X tailscale.com/version.gitCommitStamp=$COMMIT_HASH" \
+        -o /app/bin/tailscale ./cmd/tailscale && \
+    GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
+        -ldflags "-X tailscale.com/version.shortStamp=$BRANCH_NAME \
+                  -X tailscale.com/version.longStamp=$BRANCH_NAME-$COMMIT_HASH \
+                  -X tailscale.com/version.gitCommitStamp=$COMMIT_HASH" \
+        -o /app/bin/tailscaled ./cmd/tailscaled && \
+    ls -lh /app/bin/ && \
+    echo "=== Tailscale binaries built successfully ==="
+
+# Runtime Stage
+FROM alpine:3.20
+
+# Declare runtime arguments
+ARG TARGETPLATFORM=linux/amd64
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+ARG VERSION=1.0.2
+
+# Add metadata labels
+LABEL maintainer="binrc <support@binrc.com>" \
+      org.opencontainers.image.title="HeadCNI Daemon" \
+      org.opencontainers.image.description="CNI Daemon with Tailscale integration" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.vendor="binrc" \
+      org.opencontainers.image.source="https://github.com/binrchq/headcni" \
+      platform=$TARGETPLATFORM \
+      os=$TARGETOS \
+      arch=$TARGETARCH
+
+# Install runtime dependencies
+RUN apk update || true && \
+    apk add --no-cache \
+        iptables \
+        iptables-legacy \
+        nftables \
+        iproute2 \
+        net-tools \
+        curl \
+        ca-certificates \
+        git \
+        make \
+        gcc \
+        musl-dev \
+        go \
+    && apk add --no-cache strongswan 2>/dev/null || true \
+    && rm -rf /var/cache/apk/*
+
+# Build and install iptables-wrapper
+RUN git clone https://github.com/kubernetes-sigs/iptables-wrappers.git /tmp/iptables-wrapper && \
+    cd /tmp/iptables-wrapper && \
+    git checkout 5792812d9e5a5bb7f22d79d557bbfeece253343d && \
+    make build && \
+    mkdir -p /usr/local/lib/iptables-wrapper && \
+    cp bin/iptables-wrapper /usr/local/lib/iptables-wrapper/ && \
+    cp iptables-wrapper-installer.sh /usr/local/bin/ && \
+    cd / && rm -rf /tmp/iptables-wrapper
+
+# Create necessary directories
+RUN mkdir -p \
+    /opt/cni/bin \
+    /etc/cni/net.d \
+    /var/lib/headcni \
+    /var/run/headcni \
+    /var/run/headcni/tailscale \
+    /var/lib/headcni/tailscale \
+    /etc/firewall \
+    /etc/runtables \
+    /var/lib/cni
+
+# Copy binaries from builder
+COPY --from=builder /app/bin/headcni-daemon /opt/cni/bin/
+COPY --from=builder /app/bin/headcni /opt/cni/bin/
+COPY --from=builder /app/bin/headcni-ipam /opt/cni/bin/
+COPY --from=builder /app/bin/tailscale /usr/local/bin/
+COPY --from=builder /app/bin/tailscaled /usr/local/bin/
+
+# Set permissions
+RUN chmod +x \
+    /opt/cni/bin/headcni-daemon \
+    /opt/cni/bin/headcni \
+    /opt/cni/bin/headcni-ipam \
+    /usr/local/bin/tailscale \
+    /usr/local/bin/tailscaled
+
+# Install iptables-wrapper
+RUN cd /usr/local/lib/iptables-wrapper && \
+    /usr/local/bin/iptables-wrapper-installer.sh --no-sanity-check
+
+# Set environment variables
+ENV PATH="/opt/cni/bin:/usr/local/bin:$PATH" \
+    HEADCNI_PLATFORM="$TARGETOS-$TARGETARCH"
+
+# Verify installations (use || echo for cross-compiled binaries that can't run on build host)
+RUN echo "=== Verifying installations ===" && \
+    /opt/cni/bin/headcni-daemon version || echo "headcni-daemon ready" && \
+    /opt/cni/bin/headcni --version || echo "headcni CNI plugin ready" && \
+    /opt/cni/bin/headcni-ipam --version || echo "headcni-ipam ready" && \
+    /usr/local/bin/tailscale version || echo "tailscale ready" && \
+    /usr/local/bin/tailscaled --version || echo "tailscaled ready" && \
+    which iptables && iptables --version || true && \
+    which iptables-legacy && iptables-legacy --version || true && \
+    which nft && nft --version || true && \
+    ls -lh /opt/cni/bin/ && \
+    echo "=== All verifications completed ==="
+
+# Create headcni-daemon.env template
+RUN mkdir -p /etc/headcni && \
+    cat > /etc/headcni/headcni-daemon.env <<'EOF'
+# HeadCNI Daemon Environment Configuration
+# This file is managed by Helm chart
+HEADCNI_LOG_LEVEL=info
+HEADCNI_CONFIG_PATH=/opt/headcni/config/daemon.yaml
+EOF
+
+# Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:8080/healthz || exit 1 
+    CMD curl -f http://localhost:8080/health || exit 1
+
+# Default command
+CMD ["/opt/cni/bin/headcni-daemon"]

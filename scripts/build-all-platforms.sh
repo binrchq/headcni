@@ -98,6 +98,8 @@ build_platform() {
         --tag "$image_tag" \
         --load \
         --file .docker/Dockerfile \
+        --build-arg http_proxy=http://10.2.212.172:7892 \
+        --build-arg https_proxy=http://10.2.212.172:7892 \
         --progress=plain \
         .
     

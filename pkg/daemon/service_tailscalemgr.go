@@ -290,6 +290,15 @@ func (tsm *TailscaleService) Start(ctx context.Context) error {
 	// 启动认证密钥过期监控
 	go tsm.monitorAuthKeyExpiration(tsm.ctx)
 
+	// 冷启动时，主动执行一次 MTU 扫描对齐，防止旧遗留 veth/cni0 网卡 MTU 不一致
+	go func() {
+		time.Sleep(5 * time.Second) // 等待网络接口稳定后执行
+		logging.Infof("Executing initial cold-start MTU enforcement scan")
+		if err := tsm.enforceNetworkMTU(); err != nil {
+			logging.Warnf("Failed to enforce initial MTU scan: %v", err)
+		}
+	}()
+
 	tsm.updateHealthStatus(true, nil)
 	logging.Infof("Tailscale service started successfully for node: %s in %s mode", tsm.hostname, mode)
 	return nil
@@ -357,32 +366,9 @@ func (tsm *TailscaleService) hotUpdateMTU(ctx context.Context) error {
 
 	// ── 步骤 1：热改所有 veth (vthXXXX) 接口的 MTU ──────────────────────────
 	if newNetworkMTU > 0 && newNetworkMTU != oldConfig.Network.MTU {
-		updated, skipped, failed := 0, 0, 0
-		links, err := netlink.LinkList()
-		if err != nil {
-			return fmt.Errorf("failed to list network links: %v", err)
+		if err := tsm.enforceNetworkMTU(); err != nil {
+			return fmt.Errorf("failed to enforce network MTU: %v", err)
 		}
-		for _, link := range links {
-			name := link.Attrs().Name
-			// 处理由 headcni 创建的 veth（前缀 "veth"）以及网桥接口 "cni0"
-			if !strings.HasPrefix(name, "veth") && name != "cni0" {
-				skipped++
-				continue
-			}
-			if link.Attrs().MTU == newNetworkMTU {
-				// 已是目标 MTU，跳过
-				skipped++
-				continue
-			}
-			if err := netlink.LinkSetMTU(link, newNetworkMTU); err != nil {
-				logging.Warnf("Failed to set MTU %d on %s: %v", newNetworkMTU, name, err)
-				failed++
-			} else {
-				logging.Infof("Hot-updated MTU %d → %d on %s", link.Attrs().MTU, newNetworkMTU, name)
-				updated++
-			}
-		}
-		logging.Infof("Veth MTU hot-update summary: updated=%d skipped=%d failed=%d", updated, skipped, failed)
 	}
 
 	// ── 步骤 2：TUN 接口 (headcni01) MTU 需要通过重启 tailscaled 更新 ─────────
@@ -396,6 +382,42 @@ func (tsm *TailscaleService) hotUpdateMTU(ctx context.Context) error {
 		}
 	}
 
+	return nil
+}
+
+// enforceNetworkMTU 执行网络接口（veth/cni0）MTU 对齐扫描
+func (tsm *TailscaleService) enforceNetworkMTU() error {
+	newConfig := tsm.preparer.GetConfig()
+	newNetworkMTU := newConfig.Network.MTU
+	if newNetworkMTU <= 0 {
+		return nil
+	}
+
+	updated, skipped, failed := 0, 0, 0
+	links, err := netlink.LinkList()
+	if err != nil {
+		return fmt.Errorf("failed to list network links: %v", err)
+	}
+	for _, link := range links {
+		name := link.Attrs().Name
+		// 处理由 headcni 创建的 veth（前缀 "veth"）以及网桥接口 "cni0"
+		if !strings.HasPrefix(name, "veth") && name != "cni0" {
+			skipped++
+			continue
+		}
+		if link.Attrs().MTU == newNetworkMTU {
+			skipped++
+			continue
+		}
+		if err := netlink.LinkSetMTU(link, newNetworkMTU); err != nil {
+			logging.Warnf("Failed to set MTU %d on %s: %v", newNetworkMTU, name, err)
+			failed++
+		} else {
+			logging.Infof("Enforced MTU %d → %d on %s", link.Attrs().MTU, newNetworkMTU, name)
+			updated++
+		}
+	}
+	logging.Infof("Network MTU enforcement summary: updated=%d skipped=%d failed=%d", updated, skipped, failed)
 	return nil
 }
 

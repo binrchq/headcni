@@ -161,3 +161,8 @@ coverage.xml
 # Temporary files
 *.tmp
 *.temp 
+
+# Local bins
+docker_bin/
+daemon
+tailscale/
