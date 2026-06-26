@@ -136,6 +136,7 @@ type ServiceOptions struct {
 	Logf       func(format string, args ...interface{})
 	StateFile  string // 状态文件路径
 	Interface  string // 网络接口名称
+	MTU        int    // TUN device MTU
 }
 
 // NewServiceManager 创建新的服务管理器
@@ -260,6 +261,11 @@ func (s *Service) checkSystemTailscaled(ctx context.Context) error {
 func (s *Service) startWithTSNet(ctx context.Context) error {
 	if s.Options.Logf != nil {
 		s.Options.Logf("启动TSNet模式")
+	}
+
+	// Set MTU environment variable for TSNet
+	if s.Options.MTU > 0 {
+		os.Setenv("TS_DEBUG_MTU", fmt.Sprintf("%d", s.Options.MTU))
 	}
 
 	// 创建配置目录
@@ -409,6 +415,11 @@ func (s *Service) startTailscaledProcess() error {
 		"--verbose", "1",
 		"--statedir", filepath.Dir(s.StateFile),
 	)
+
+	// Set MTU environment variable for tailscaled
+	if s.Options.MTU > 0 {
+		cmd.Env = append(os.Environ(), fmt.Sprintf("TS_DEBUG_MTU=%d", s.Options.MTU))
+	}
 
 	// 捕获输出用于调试
 	var stdout, stderr strings.Builder
@@ -801,8 +812,8 @@ func (s *Service) GetNetworkInterface() (string, error) {
 		return "", fmt.Errorf("network interface only available in system tailscaled mode")
 	}
 
-	// 返回tailscaled创建的TUN接口名称
-	return fmt.Sprintf("headcni%s", s.Name), nil
+	// s.Name 已是完整接口名（如 "headcni01"），直接返回，不重复加前缀
+	return s.Name, nil
 }
 
 // StopService 停止 Tailscale 服务

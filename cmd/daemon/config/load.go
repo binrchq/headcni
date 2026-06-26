@@ -100,6 +100,11 @@ func applyEnvironmentOverrides(cfg *Config) {
 	if tags := os.Getenv("TAILSCALE_TAGS"); tags != "" {
 		cfg.Tailscale.Tags = strings.Split(tags, ",")
 	}
+	if mtuStr := os.Getenv("TS_DEBUG_MTU"); mtuStr != "" {
+		if mtu, err := strconv.Atoi(mtuStr); err == nil {
+			cfg.Tailscale.MTU = mtu
+		}
+	}
 
 	// Network core configuration
 	if podCIDR := os.Getenv("POD_CIDR"); podCIDR != "" {

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"binrc.com/headcni/cmd/daemon/config"
@@ -304,7 +305,7 @@ func (tsm *TailscaleService) Reload(ctx context.Context) error {
 		return fmt.Errorf("service is not running")
 	}
 
-	// 获取新的配置
+	// 尝试重新加载配置文件
 	newConfig := tsm.preparer.GetConfig()
 	if newConfig != nil && newConfig.ConfigPath != "" {
 		if cfg, err := config.LoadConfig(newConfig.ConfigPath); err == nil {
@@ -314,26 +315,124 @@ func (tsm *TailscaleService) Reload(ctx context.Context) error {
 		}
 	}
 
-	// 使用通用配置检查函数
 	if !tsm.checkConfigChanged() {
 		logging.Infof("Tailscale configuration unchanged, no reload needed")
 		return nil
 	}
 
-	logging.Infof("Tailscale configuration changed, performing reload")
+	// 热更新路径：仅 MTU 变化时，不需要全量重启
+	if tsm.isMTUOnlyChange() {
+		logging.Infof("Detected MTU-only config change, attempting hot update")
+		if err := tsm.hotUpdateMTU(ctx); err != nil {
+			logging.Warnf("Hot MTU update failed (%v), falling back to full restart", err)
+		} else {
+			logging.Infof("Hot MTU update completed successfully")
+			return nil
+		}
+	}
 
-	// 停止当前服务
+	logging.Infof("Tailscale configuration changed (structural), performing full restart")
+
+	// 全量重启路径
 	if err := tsm.Stop(ctx); err != nil {
 		logging.Errorf("Failed to stop service during reload: %v", err)
 	}
-
-	// 重新启动服务
 	if err := tsm.Start(ctx); err != nil {
 		logging.Errorf("Failed to restart service during reload: %v", err)
 		return err
 	}
 
 	logging.Infof("Tailscale service reloaded successfully")
+	return nil
+}
+
+// hotUpdateMTU 热更新 MTU，不中断已运行的 Pod:
+//  1. 对所有现有 veth (vthXXXX) 接口通过 netlink 热改 MTU
+//  2. 对 TUN 接口 (headcni01) 进行 graceful restart（仅重启 tailscaled，不删除 Pod veth）
+func (tsm *TailscaleService) hotUpdateMTU(ctx context.Context) error {
+	newConfig := tsm.preparer.GetConfig()
+	newNetworkMTU := newConfig.Network.MTU
+	newTunMTU := newConfig.Tailscale.MTU
+	oldConfig := tsm.preparer.GetOldConfig()
+
+	// ── 步骤 1：热改所有 veth (vthXXXX) 接口的 MTU ──────────────────────────
+	if newNetworkMTU > 0 && newNetworkMTU != oldConfig.Network.MTU {
+		updated, skipped, failed := 0, 0, 0
+		links, err := netlink.LinkList()
+		if err != nil {
+			return fmt.Errorf("failed to list network links: %v", err)
+		}
+		for _, link := range links {
+			name := link.Attrs().Name
+			// 处理由 headcni 创建的 veth（前缀 "veth"）以及网桥接口 "cni0"
+			if !strings.HasPrefix(name, "veth") && name != "cni0" {
+				skipped++
+				continue
+			}
+			if link.Attrs().MTU == newNetworkMTU {
+				// 已是目标 MTU，跳过
+				skipped++
+				continue
+			}
+			if err := netlink.LinkSetMTU(link, newNetworkMTU); err != nil {
+				logging.Warnf("Failed to set MTU %d on %s: %v", newNetworkMTU, name, err)
+				failed++
+			} else {
+				logging.Infof("Hot-updated MTU %d → %d on %s", link.Attrs().MTU, newNetworkMTU, name)
+				updated++
+			}
+		}
+		logging.Infof("Veth MTU hot-update summary: updated=%d skipped=%d failed=%d", updated, skipped, failed)
+	}
+
+	// ── 步骤 2：TUN 接口 (headcni01) MTU 需要通过重启 tailscaled 更新 ─────────
+	// tailscaled 通过 TS_DEBUG_MTU 环境变量在启动时设置 TUN MTU，
+	// 无法热改，需要 graceful restart（不影响 Pod veth）。
+	if newTunMTU > 0 && newTunMTU != oldConfig.Tailscale.MTU {
+		logging.Infof("TUN MTU changed (%d → %d), performing graceful tailscaled restart",
+			oldConfig.Tailscale.MTU, newTunMTU)
+		if err := tsm.gracefulRestartTailscaled(ctx, newTunMTU); err != nil {
+			return fmt.Errorf("graceful tailscaled restart failed: %v", err)
+		}
+	}
+
+	return nil
+}
+
+// gracefulRestartTailscaled 优雅重启 tailscaled 以使新 TUN MTU 生效。
+// 仅停止/重启 tailscaled 进程，不删除 Pod veth pair，已有 Pod 不中断。
+func (tsm *TailscaleService) gracefulRestartTailscaled(ctx context.Context, newMTU int) error {
+	if tsm.tailscaleEnv == nil {
+		return fmt.Errorf("tailscaleEnv not initialized")
+	}
+
+	// 停止旧的 tailscaled 进程（只 kill 进程，不清理 veth）
+	sm := tsm.preparer.GetTailscaleService()
+	if err := sm.StopService(ctx, tsm.serviceName); err != nil {
+		logging.Warnf("Failed to stop tailscale service during graceful restart: %v", err)
+		// 继续重启，不因 stop 失败而中止
+	}
+
+	// 等待旧进程和 socket 完全释放
+	time.Sleep(2 * time.Second)
+
+	// 用新 MTU 启动 tailscaled
+	_, err := sm.StartService(ctx, tsm.serviceName, tailscale.ServiceOptions{
+		Hostname:   tsm.tailscaleEnv.hostName,
+		Interface:  tsm.tailscaleEnv.tailscaleNic,
+		AuthKey:    "", // 复用现有认证状态
+		ControlURL: tsm.preparer.GetConfig().Tailscale.URL,
+		SocketPath: tsm.tailscaleEnv.socketPath,
+		StateFile:  tsm.tailscaleEnv.statePath,
+		ConfigDir:  tsm.tailscaleEnv.configDir,
+		MTU:        newMTU,
+		Mode:       tailscale.ModeStandaloneTailscaled,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to restart tailscaled with MTU %d: %v", newMTU, err)
+	}
+
+	logging.Infof("Graceful tailscaled restart completed with TUN MTU=%d", newMTU)
 	return nil
 }
 
@@ -593,7 +692,8 @@ func (tsm *TailscaleService) checkSystemState() (socketExists, stateExists, proc
 		if pidStr := strings.TrimSpace(string(pidData)); pidStr != "" {
 			if pid, err := strconv.Atoi(pidStr); err == nil {
 				if process, err := os.FindProcess(pid); err == nil {
-					if err := process.Signal(os.Signal(nil)); err == nil {
+					// 使用 syscall.Signal(0) (kill -0) 检测进程是否存活，os.Signal(nil) 无效
+					if err := process.Signal(syscall.Signal(0)); err == nil {
 						processExists = true
 						logging.Debugf("Process file exists and process is running (PID: %d)", pid)
 					}
@@ -673,6 +773,7 @@ func (tsm *TailscaleService) startFreshTailscaled() error {
 		SocketPath: tsm.tailscaleEnv.socketPath,
 		StateFile:  tsm.tailscaleEnv.statePath,
 		ConfigDir:  tsm.tailscaleEnv.configDir, // 添加配置目录字段
+		MTU:        tsm.preparer.GetConfig().Tailscale.MTU,
 		Mode:       tailscale.ModeStandaloneTailscaled,
 	})
 	if err != nil {
@@ -755,6 +856,7 @@ func (tsm *TailscaleService) restartWithExistingData() error {
 		SocketPath: tsm.tailscaleEnv.socketPath,
 		StateFile:  tsm.tailscaleEnv.statePath,
 		ConfigDir:  tsm.tailscaleEnv.configDir, // 添加配置目录字段
+		MTU:        tsm.preparer.GetConfig().Tailscale.MTU,
 		Mode:       tailscale.ModeStandaloneTailscaled,
 	})
 	if err != nil {
@@ -872,10 +974,31 @@ func (tsm *TailscaleService) checkConfigChanged() bool {
 		return false
 	}
 
-	// 检查关键配置是否变更
+	// 检查所有关键配置
 	return newConfig.Tailscale.Mode != oldConfig.Tailscale.Mode ||
 		newConfig.Tailscale.Socket.Path != oldConfig.Tailscale.Socket.Path ||
+		newConfig.Headscale.URL != oldConfig.Headscale.URL ||
+		newConfig.Tailscale.MTU != oldConfig.Tailscale.MTU ||
+		newConfig.Network.MTU != oldConfig.Network.MTU
+}
+
+// isMTUOnlyChange 判断本次配置变更是否仅为 MTU 变更（可热更新，无需全量重启）
+func (tsm *TailscaleService) isMTUOnlyChange() bool {
+	newConfig := tsm.preparer.GetConfig()
+	oldConfig := tsm.preparer.GetOldConfig()
+	if oldConfig == nil || newConfig == nil {
+		return false
+	}
+	// 非 MTU 字段必须全部不变
+	structuralChanged := newConfig.Tailscale.Mode != oldConfig.Tailscale.Mode ||
+		newConfig.Tailscale.Socket.Path != oldConfig.Tailscale.Socket.Path ||
 		newConfig.Headscale.URL != oldConfig.Headscale.URL
+	if structuralChanged {
+		return false
+	}
+	// MTU 至少有一项发生变化
+	return newConfig.Tailscale.MTU != oldConfig.Tailscale.MTU ||
+		newConfig.Network.MTU != oldConfig.Network.MTU
 }
 
 // handleErrorWithLog 通用错误处理函数，消除重复的错误处理模式
@@ -1076,12 +1199,17 @@ func (tsm *TailscaleService) addIPRuleInHost() error {
 		return err
 	}
 
-	// 检查机器上是否有tailscale0的ip
+	// 检查机器上是否有tailscale0的ip并添加双向互访保护规则
 	localIP, err := tsm.preparer.GetTailscaleClient().GetLocalIP(context.Background())
-	if err == nil {
+	if err == nil && localIP.IsValid() {
 		if localIP.String() != tailscaleIP.String() {
 			if err := tsm.manageRule(rules, localIP, nil, 52, 3152, "from"); err != nil {
 				logging.Warnf("Failed to add local IP rule: %v", err)
+			}
+			// 3154: to <host_tailscale_ip> lookup main
+			hostTSNet := &net.IPNet{IP: net.IP(localIP.AsSlice()), Mask: net.CIDRMask(32, 32)}
+			if err := tsm.manageRule(rules, netip.Addr{}, hostTSNet, 254, 3154, "to"); err != nil {
+				logging.Warnf("Failed to add host TS IP bypass rule: %v", err)
 			}
 		}
 	}
@@ -1089,6 +1217,12 @@ func (tsm *TailscaleService) addIPRuleInHost() error {
 	// 添加两个规则（并行执行，互不影响）
 	if err := tsm.manageRule(rules, tailscaleIP, nil, 53, 3153, "from"); err != nil {
 		logging.Warnf("Failed to add tailscale IP rule: %v", err)
+	}
+
+	// 3155: to <pod_tailscale_ip> lookup main
+	podTSNet := &net.IPNet{IP: net.IP(tailscaleIP.AsSlice()), Mask: net.CIDRMask(32, 32)}
+	if err := tsm.manageRule(rules, netip.Addr{}, podTSNet, 254, 3155, "to"); err != nil {
+		logging.Warnf("Failed to add pod TS IP bypass rule: %v", err)
 	}
 
 	if err := tsm.manageRule(rules, netip.Addr{}, podLocalCIDRNet, 254, 3151, "to"); err != nil {
@@ -1228,8 +1362,8 @@ func (tsm *TailscaleService) cleanupIPRules() error {
 		return err
 	}
 
-	// 清理我们添加的规则（优先级 3151, 3152, 3153）
-	prioritiesToClean := []int{3151, 3152, 3153}
+	// 清理我们添加的规则（优先级 3151 - 3155）
+	prioritiesToClean := []int{3151, 3152, 3153, 3154, 3155}
 
 	for _, priority := range prioritiesToClean {
 		for _, rule := range rules {
