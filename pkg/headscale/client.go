@@ -48,7 +48,8 @@ type CreateApiKeyResponse struct {
 }
 
 type ExpireApiKeyRequest struct {
-	Prefix string `json:"prefix"`
+	Prefix string `json:"prefix,omitempty"`
+	ID     string `json:"id,omitempty"`
 }
 
 type ListNodesResponse struct {
@@ -166,8 +167,7 @@ type CreatePreAuthKeyResponse struct {
 }
 
 type ExpirePreAuthKeyRequest struct {
-	User string `json:"user"`
-	Key  string `json:"key"`
+	ID string `json:"id"`
 }
 
 type ListPreAuthKeysResponse struct {
@@ -201,6 +201,49 @@ type SetPolicyRequest struct {
 type SetPolicyResponse struct {
 	Policy    string    `json:"policy"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+type AuthApproveRequest struct {
+	AuthID string `json:"authId"`
+}
+
+type AuthApproveResponse struct{}
+
+type AuthRegisterRequest struct {
+	User   string `json:"user"`
+	AuthID string `json:"authId"`
+}
+
+type AuthRegisterResponse struct {
+	Node Node `json:"node"`
+}
+
+type AuthRejectRequest struct {
+	AuthID string `json:"authId"`
+}
+
+type AuthRejectResponse struct{}
+
+type BackfillNodeIPsResponse struct {
+	Changes []string `json:"changes"`
+}
+
+type SetApprovedRoutesRequest struct {
+	Routes []string `json:"routes"`
+}
+
+type SetApprovedRoutesResponse struct {
+	Node Node `json:"node"`
+}
+
+type CheckPolicyRequest struct {
+	Policy string `json:"policy"`
+}
+
+type CheckPolicyResponse struct{}
+
+type HealthResponse struct {
+	DatabaseConnectivity bool `json:"databaseConnectivity"`
 }
 
 // 在 NewClient 中配置
@@ -369,11 +412,9 @@ func (c *Client) CheckApiKeyHealth(ctx context.Context) error {
 	return err
 }
 
-// ==================== Node 管理 ====================
-
 // ListNodes 列出所有节点
 func (c *Client) ListNodes(ctx context.Context, user string) (*ListNodesResponse, error) {
-	path := "/api/v1/machine"
+	path := "/api/v1/node"
 	if user != "" {
 		path += "?user=" + user
 	}
@@ -386,39 +427,39 @@ func (c *Client) ListNodes(ctx context.Context, user string) (*ListNodesResponse
 // GetNode 获取特定节点信息
 func (c *Client) GetNode(ctx context.Context, nodeID string) (*GetNodeResponse, error) {
 	var result GetNodeResponse
-	err := c.doRequest(ctx, "GET", fmt.Sprintf("/api/v1/machine/%s", nodeID), nil, &result)
+	err := c.doRequest(ctx, "GET", fmt.Sprintf("/api/v1/node/%s", nodeID), nil, &result)
 	return &result, err
 }
 
 // DeleteNode 删除节点
 func (c *Client) DeleteNode(ctx context.Context, nodeID string) error {
-	return c.doRequest(ctx, "DELETE", fmt.Sprintf("/api/v1/machine/%s", nodeID), nil, nil)
+	return c.doRequest(ctx, "DELETE", fmt.Sprintf("/api/v1/node/%s", nodeID), nil, nil)
 }
 
 // ExpireNode 使节点过期
 func (c *Client) ExpireNode(ctx context.Context, nodeID string) (*GetNodeResponse, error) {
 	var result GetNodeResponse
-	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/machine/%s/expire", nodeID), nil, &result)
+	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/node/%s/expire", nodeID), nil, &result)
 	return &result, err
 }
 
 // RenameNode 重命名节点
 func (c *Client) RenameNode(ctx context.Context, nodeID, newName string) (*GetNodeResponse, error) {
 	var result GetNodeResponse
-	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/machine/%s/rename/%s", nodeID, newName), nil, &result)
+	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/node/%s/rename/%s", nodeID, newName), nil, &result)
 	return &result, err
 }
 
 // DebugCreateNode 调试创建节点
 func (c *Client) DebugCreateNode(ctx context.Context, req *DebugCreateNodeRequest) (*DebugCreateNodeResponse, error) {
 	var result DebugCreateNodeResponse
-	err := c.doRequest(ctx, "POST", "/api/v1/debug/machine", req, &result)
+	err := c.doRequest(ctx, "POST", "/api/v1/debug/node", req, &result)
 	return &result, err
 }
 
 // RegisterNode 注册节点
 func (c *Client) RegisterNode(ctx context.Context, user, key string) (*RegisterNodeResponse, error) {
-	path := fmt.Sprintf("/api/v1/machine/register?user=%s&key=%s", user, key)
+	path := fmt.Sprintf("/api/v1/node/register?user=%s&key=%s", user, key)
 	var result RegisterNodeResponse
 	err := c.doRequest(ctx, "POST", path, nil, &result)
 	return &result, err
@@ -427,7 +468,7 @@ func (c *Client) RegisterNode(ctx context.Context, user, key string) (*RegisterN
 // GetNodeRoutes 获取节点的路由
 func (c *Client) GetNodeRoutes(ctx context.Context, nodeID string) (*GetNodeRoutesResponse, error) {
 	var result GetNodeRoutesResponse
-	err := c.doRequest(ctx, "GET", fmt.Sprintf("/api/v1/machine/%s/routes", nodeID), nil, &result)
+	err := c.doRequest(ctx, "GET", fmt.Sprintf("/api/v1/node/%s/routes", nodeID), nil, &result)
 	return &result, err
 }
 
@@ -435,7 +476,7 @@ func (c *Client) GetNodeRoutes(ctx context.Context, nodeID string) (*GetNodeRout
 func (c *Client) SetNodeTags(ctx context.Context, nodeID string, tags []string) (*SetTagsResponse, error) {
 	req := &SetTagsRequest{Tags: tags}
 	var result SetTagsResponse
-	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/machine/%s/tags", nodeID), req, &result)
+	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/node/%s/tags", nodeID), req, &result)
 	return &result, err
 }
 
@@ -443,7 +484,7 @@ func (c *Client) SetNodeTags(ctx context.Context, nodeID string, tags []string) 
 func (c *Client) MoveNode(ctx context.Context, nodeID, user string) (*MoveNodeResponse, error) {
 	req := &MoveNodeRequest{User: user}
 	var result MoveNodeResponse
-	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/machine/%s/user", nodeID), req, &result)
+	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/node/%s/user", nodeID), req, &result)
 	return &result, err
 }
 
@@ -469,9 +510,18 @@ func (c *Client) CreatePreAuthKey(ctx context.Context, req *CreatePreAuthKeyRequ
 }
 
 // ExpirePreAuthKey 使预授权密钥过期
-func (c *Client) ExpirePreAuthKey(ctx context.Context, user, key string) error {
-	req := &ExpirePreAuthKeyRequest{User: user, Key: key}
+func (c *Client) ExpirePreAuthKey(ctx context.Context, id string) error {
+	req := &ExpirePreAuthKeyRequest{ID: id}
 	return c.doRequest(ctx, "POST", "/api/v1/preauthkey/expire", req, nil)
+}
+
+// DeletePreAuthKey 删除预授权密钥
+func (c *Client) DeletePreAuthKey(ctx context.Context, id string) error {
+	path := "/api/v1/preauthkey"
+	if id != "" {
+		path += "?id=" + id
+	}
+	return c.doRequest(ctx, "DELETE", path, nil, nil)
 }
 
 // ==================== User 管理 ====================
@@ -562,12 +612,51 @@ func (c *Client) SetPolicy(ctx context.Context, policy string) (*SetPolicyRespon
 	return &result, err
 }
 
+// CheckPolicy 检查策略
+func (c *Client) CheckPolicy(ctx context.Context, policy string) (*CheckPolicyResponse, error) {
+	req := &CheckPolicyRequest{Policy: policy}
+	var result CheckPolicyResponse
+	err := c.doRequest(ctx, "POST", "/api/v1/policy/check", req, &result)
+	return &result, err
+}
+
+// ==================== Auth 管理 ====================
+
+// AuthApprove 批准认证请求
+func (c *Client) AuthApprove(ctx context.Context, req *AuthApproveRequest) (*AuthApproveResponse, error) {
+	var result AuthApproveResponse
+	err := c.doRequest(ctx, "POST", "/api/v1/auth/approve", req, &result)
+	return &result, err
+}
+
+// AuthRegister 注册认证请求
+func (c *Client) AuthRegister(ctx context.Context, req *AuthRegisterRequest) (*AuthRegisterResponse, error) {
+	var result AuthRegisterResponse
+	err := c.doRequest(ctx, "POST", "/api/v1/auth/register", req, &result)
+	return &result, err
+}
+
+// AuthReject 拒绝认证请求
+func (c *Client) AuthReject(ctx context.Context, req *AuthRejectRequest) (*AuthRejectResponse, error) {
+	var result AuthRejectResponse
+	err := c.doRequest(ctx, "POST", "/api/v1/auth/reject", req, &result)
+	return &result, err
+}
+
+// ==================== Health 管理 ====================
+
+// Health 检查系统健康状况
+func (c *Client) Health(ctx context.Context) (*HealthResponse, error) {
+	var result HealthResponse
+	err := c.doRequest(ctx, "GET", "/api/v1/health", nil, &result)
+	return &result, err
+}
+
 // ==================== 高级功能 ====================
 
 // RequestRoute 请求 Headscale 允许特定 IP 的路由
+// 这里使用新版 DebugCreateNode，路由格式也适配为新版 API
 func (c *Client) RequestRoute(podIP string) error {
-	// 这里实现向 Headscale 请求路由的逻辑
-	// 可以通过创建节点并设置路由来实现
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -680,6 +769,22 @@ func (c *Client) ApproveRoute(ctx context.Context, nodeID, routePrefix string) e
 
 	// 启用路由
 	return c.EnableRoute(ctx, targetRouteID)
+}
+
+// SetApprovedRoutes 设置已批准的路由
+func (c *Client) SetApprovedRoutes(ctx context.Context, nodeID string, routes []string) (*SetApprovedRoutesResponse, error) {
+	req := &SetApprovedRoutesRequest{Routes: routes}
+	var result SetApprovedRoutesResponse
+	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/node/%s/approve_routes", nodeID), req, &result)
+	return &result, err
+}
+
+// BackfillNodeIPs 后填节点IP
+func (c *Client) BackfillNodeIPs(ctx context.Context, confirmed bool) (*BackfillNodeIPsResponse, error) {
+	path := fmt.Sprintf("/api/v1/node/backfillips?confirmed=%t", confirmed)
+	var result BackfillNodeIPsResponse
+	err := c.doRequest(ctx, "POST", path, nil, &result)
+	return &result, err
 }
 
 // ListAllRoutesResponse 获取所有路由的响应

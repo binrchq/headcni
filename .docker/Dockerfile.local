@@ -34,11 +34,11 @@ COPY . .
 # 强制更新到指定分支
 # RUN git submodule update --init --recursive --remote
 
-# 强制切换到微调分支
-RUN cd tailscale && \
-    git checkout v1.86.4.fine-tuned-version && \
-    echo "=== Current branch: $(git branch --show-current)" && \
-    echo "=== Current commit: $(git rev-parse HEAD)"
+# 强制切换到微调分支 - 已注释，使用当前分支
+# RUN cd tailscale && \
+#     git checkout v1.86.4.fine-tuned-version && \
+#     echo "=== Current branch: $(git branch --show-current)" && \
+#     echo "=== Current commit: $(git rev-parse HEAD)"
 
 # 验证子模块分支和内容
 RUN cd tailscale && git branch -a && git log --oneline -5 && ls -la && ls -la cmd/
