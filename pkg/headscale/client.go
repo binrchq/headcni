@@ -373,7 +373,7 @@ func (c *Client) CheckApiKeyHealth(ctx context.Context) error {
 
 // ListNodes 列出所有节点
 func (c *Client) ListNodes(ctx context.Context, user string) (*ListNodesResponse, error) {
-	path := "/api/v1/node"
+	path := "/api/v1/machine"
 	if user != "" {
 		path += "?user=" + user
 	}
@@ -386,39 +386,39 @@ func (c *Client) ListNodes(ctx context.Context, user string) (*ListNodesResponse
 // GetNode 获取特定节点信息
 func (c *Client) GetNode(ctx context.Context, nodeID string) (*GetNodeResponse, error) {
 	var result GetNodeResponse
-	err := c.doRequest(ctx, "GET", fmt.Sprintf("/api/v1/node/%s", nodeID), nil, &result)
+	err := c.doRequest(ctx, "GET", fmt.Sprintf("/api/v1/machine/%s", nodeID), nil, &result)
 	return &result, err
 }
 
 // DeleteNode 删除节点
 func (c *Client) DeleteNode(ctx context.Context, nodeID string) error {
-	return c.doRequest(ctx, "DELETE", fmt.Sprintf("/api/v1/node/%s", nodeID), nil, nil)
+	return c.doRequest(ctx, "DELETE", fmt.Sprintf("/api/v1/machine/%s", nodeID), nil, nil)
 }
 
 // ExpireNode 使节点过期
 func (c *Client) ExpireNode(ctx context.Context, nodeID string) (*GetNodeResponse, error) {
 	var result GetNodeResponse
-	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/node/%s/expire", nodeID), nil, &result)
+	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/machine/%s/expire", nodeID), nil, &result)
 	return &result, err
 }
 
 // RenameNode 重命名节点
 func (c *Client) RenameNode(ctx context.Context, nodeID, newName string) (*GetNodeResponse, error) {
 	var result GetNodeResponse
-	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/node/%s/rename/%s", nodeID, newName), nil, &result)
+	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/machine/%s/rename/%s", nodeID, newName), nil, &result)
 	return &result, err
 }
 
 // DebugCreateNode 调试创建节点
 func (c *Client) DebugCreateNode(ctx context.Context, req *DebugCreateNodeRequest) (*DebugCreateNodeResponse, error) {
 	var result DebugCreateNodeResponse
-	err := c.doRequest(ctx, "POST", "/api/v1/debug/node", req, &result)
+	err := c.doRequest(ctx, "POST", "/api/v1/debug/machine", req, &result)
 	return &result, err
 }
 
 // RegisterNode 注册节点
 func (c *Client) RegisterNode(ctx context.Context, user, key string) (*RegisterNodeResponse, error) {
-	path := fmt.Sprintf("/api/v1/node/register?user=%s&key=%s", user, key)
+	path := fmt.Sprintf("/api/v1/machine/register?user=%s&key=%s", user, key)
 	var result RegisterNodeResponse
 	err := c.doRequest(ctx, "POST", path, nil, &result)
 	return &result, err
@@ -427,7 +427,7 @@ func (c *Client) RegisterNode(ctx context.Context, user, key string) (*RegisterN
 // GetNodeRoutes 获取节点的路由
 func (c *Client) GetNodeRoutes(ctx context.Context, nodeID string) (*GetNodeRoutesResponse, error) {
 	var result GetNodeRoutesResponse
-	err := c.doRequest(ctx, "GET", fmt.Sprintf("/api/v1/node/%s/routes", nodeID), nil, &result)
+	err := c.doRequest(ctx, "GET", fmt.Sprintf("/api/v1/machine/%s/routes", nodeID), nil, &result)
 	return &result, err
 }
 
@@ -435,7 +435,7 @@ func (c *Client) GetNodeRoutes(ctx context.Context, nodeID string) (*GetNodeRout
 func (c *Client) SetNodeTags(ctx context.Context, nodeID string, tags []string) (*SetTagsResponse, error) {
 	req := &SetTagsRequest{Tags: tags}
 	var result SetTagsResponse
-	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/node/%s/tags", nodeID), req, &result)
+	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/machine/%s/tags", nodeID), req, &result)
 	return &result, err
 }
 
@@ -443,7 +443,7 @@ func (c *Client) SetNodeTags(ctx context.Context, nodeID string, tags []string) 
 func (c *Client) MoveNode(ctx context.Context, nodeID, user string) (*MoveNodeResponse, error) {
 	req := &MoveNodeRequest{User: user}
 	var result MoveNodeResponse
-	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/node/%s/user", nodeID), req, &result)
+	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/machine/%s/user", nodeID), req, &result)
 	return &result, err
 }
 
