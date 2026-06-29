@@ -138,9 +138,9 @@ build_platforms_parallel() {
     # 根据系统资源调整并行数
     local max_jobs=4  # 默认值
     if [ "$cpu_cores" -ge 32 ] && [ "$available_memory" -ge 32768 ]; then
-        max_jobs=12  # 顶级高性能系统 (64核+)
+        max_jobs=32  # 顶级高性能系统 (64核+)
     elif [ "$cpu_cores" -ge 16 ] && [ "$available_memory" -ge 16384 ]; then
-        max_jobs=8   # 高性能系统
+        max_jobs=32   # 高性能系统
     elif [ "$cpu_cores" -ge 8 ] && [ "$available_memory" -ge 8192 ]; then
         max_jobs=6   # 中等高性能系统
     elif [ "$cpu_cores" -ge 4 ] && [ "$available_memory" -ge 4096 ]; then

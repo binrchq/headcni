@@ -143,6 +143,7 @@ RUN mkdir -p \
 COPY --from=builder /app/bin/headcni-daemon /opt/cni/bin/
 COPY --from=builder /app/bin/headcni /opt/cni/bin/
 COPY --from=builder /app/bin/headcni-ipam /opt/cni/bin/
+COPY --from=builder /app/bin/headcni-cli /usr/local/bin/
 COPY --from=builder /app/bin/tailscale /usr/local/bin/
 COPY --from=builder /app/bin/tailscaled /usr/local/bin/
 
@@ -151,6 +152,7 @@ RUN chmod +x \
     /opt/cni/bin/headcni-daemon \
     /opt/cni/bin/headcni \
     /opt/cni/bin/headcni-ipam \
+    /usr/local/bin/headcni-cli \
     /usr/local/bin/tailscale \
     /usr/local/bin/tailscaled
 

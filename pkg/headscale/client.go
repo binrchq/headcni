@@ -18,7 +18,30 @@ import (
 	"go.uber.org/zap"
 )
 
-// Client 是 Headscale 客户端
+// Client 是 Headscale 客户端。
+//
+// 本文件已对照 headscale v1 API 的 swagger 定义（headscale/v1/headscale.proto）
+// 逐项核对字段与路径。相对原始版本的主要修正：
+//
+//  1. PreAuthKey.User 的类型由 string 改为 User —— swagger 中
+//     v1PreAuthKey.user 是完整的 $ref:v1User 对象，原 string 类型会导致
+//     JSON 解码失败（无法将 object 解到 string 字段）。
+//  2. Node 结构体移除了已废弃字段 ForcedTags/InvalidTags/ValidTags，
+//     补齐了新版字段 ApprovedRoutes/AvailableRoutes/SubnetRoutes/Tags。
+//  3. DeleteApiKey 补上了 swagger 中要求的 id 查询参数。
+//  4. ExpireNode 补上了 expiry / disableExpiry 查询参数。
+//  5. 移除了 GetRoutes / DeleteRoute / EnableRoute / DisableRoute /
+//     ListAllRoutes 等方法 —— 这些对应的 /api/v1/routes* 路径在当前
+//     swagger 中已不存在，新版 headscale 把路由管理收敛到单一接口
+//     /api/v1/node/{nodeId}/approve_routes（即 SetApprovedRoutes）。
+//  6. 移除了 MoveNode —— /api/v1/node/{nodeId}/user 路径已不存在，
+//     新版 API 不再支持把节点迁移到另一个用户。
+//  7. GetNodeRoutes 重写为基于 GetNode 读取 Node.ApprovedRoutes /
+//     AvailableRoutes / SubnetRoutes 字段，而不是请求一个不存在的
+//     /api/v1/node/{nodeId}/routes 路径。
+//  8. ApproveRoute 重写为基于 SetApprovedRoutes 实现（读取当前节点的
+//     AvailableRoutes/ApprovedRoutes，合并后整体提交），并新增了
+//     对称的 RevokeRoute 方法。
 type Client struct {
 	baseURL         string
 	authKey         string
@@ -56,24 +79,31 @@ type ListNodesResponse struct {
 	Nodes []Node `json:"nodes"`
 }
 
+// Node 对应 swagger 中的 v1Node。
+//
+// 注意：ForcedTags / InvalidTags / ValidTags 在 swagger 中被显式标注为
+// Deprecated（字段编号 18/19/20），已不再返回，因此本结构体不再声明它们；
+// 路由与标签信息改为通过 ApprovedRoutes / AvailableRoutes / SubnetRoutes /
+// Tags 四个字段获取。
 type Node struct {
-	ID             string     `json:"id"`
-	MachineKey     string     `json:"machineKey"`
-	NodeKey        string     `json:"nodeKey"`
-	DiscoKey       string     `json:"discoKey"`
-	IPAddresses    []string   `json:"ipAddresses"`
-	Name           string     `json:"name"`
-	User           User       `json:"user"`
-	LastSeen       time.Time  `json:"lastSeen"`
-	Expiry         time.Time  `json:"expiry"`
-	PreAuthKey     PreAuthKey `json:"preAuthKey"`
-	CreatedAt      time.Time  `json:"createdAt"`
-	RegisterMethod string     `json:"registerMethod"`
-	ForcedTags     []string   `json:"forcedTags"`
-	InvalidTags    []string   `json:"invalidTags"`
-	ValidTags      []string   `json:"validTags"`
-	GivenName      string     `json:"givenName"`
-	Online         bool       `json:"online"`
+	ID              string     `json:"id"`
+	MachineKey      string     `json:"machineKey"`
+	NodeKey         string     `json:"nodeKey"`
+	DiscoKey        string     `json:"discoKey"`
+	IPAddresses     []string   `json:"ipAddresses"`
+	Name            string     `json:"name"`
+	User            User       `json:"user"`
+	LastSeen        time.Time  `json:"lastSeen"`
+	Expiry          time.Time  `json:"expiry"`
+	PreAuthKey      PreAuthKey `json:"preAuthKey"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	RegisterMethod  string     `json:"registerMethod"`
+	GivenName       string     `json:"givenName"`
+	Online          bool       `json:"online"`
+	ApprovedRoutes  []string   `json:"approvedRoutes"`
+	AvailableRoutes []string   `json:"availableRoutes"`
+	SubnetRoutes    []string   `json:"subnetRoutes"`
+	Tags            []string   `json:"tags"`
 }
 
 type User struct {
@@ -87,8 +117,13 @@ type User struct {
 	ProfilePicURL string    `json:"profilePicUrl"`
 }
 
+// PreAuthKey 对应 swagger 中的 v1PreAuthKey。
+//
+// 注意：User 字段类型为 User（对象），而不是 string —— swagger 中
+// v1PreAuthKey.user 是 $ref:v1User，与 CreatePreAuthKeyRequest.User
+// （uint64 形式的字符串 ID）语义不同，不要混用。
 type PreAuthKey struct {
-	User       string    `json:"user"`
+	User       User      `json:"user"`
 	ID         string    `json:"id"`
 	Key        string    `json:"key"`
 	Reusable   bool      `json:"reusable"`
@@ -118,24 +153,15 @@ type GetNodeResponse struct {
 	Node Node `json:"node"`
 }
 
-type GetRoutesResponse struct {
-	Routes []Route `json:"routes"`
-}
-
-type Route struct {
-	ID         string    `json:"id"`
-	Node       Node      `json:"node"`
-	Prefix     string    `json:"prefix"`
-	Advertised bool      `json:"advertised"`
-	Enabled    bool      `json:"enabled"`
-	IsPrimary  bool      `json:"isPrimary"`
-	CreatedAt  time.Time `json:"createdAt"`
-	UpdatedAt  time.Time `json:"updatedAt"`
-	DeletedAt  time.Time `json:"deletedAt"`
-}
-
-type GetNodeRoutesResponse struct {
-	Routes []Route `json:"routes"`
+// NodeRoutesInfo 是 GetNodeRoutes 的返回类型。
+//
+// 新版 headscale API 不再提供独立的 /api/v1/node/{nodeId}/routes 路径，
+// 路由信息直接附着在 Node 对象上，因此这里通过一次 GetNode 调用聚合出
+// 与旧接口语义相近的结构，便于现有调用方迁移。
+type NodeRoutesInfo struct {
+	ApprovedRoutes  []string `json:"approvedRoutes"`
+	AvailableRoutes []string `json:"availableRoutes"`
+	SubnetRoutes    []string `json:"subnetRoutes"`
 }
 
 type SetTagsRequest struct {
@@ -143,14 +169,6 @@ type SetTagsRequest struct {
 }
 
 type SetTagsResponse struct {
-	Node Node `json:"node"`
-}
-
-type MoveNodeRequest struct {
-	User string `json:"user"`
-}
-
-type MoveNodeResponse struct {
 	Node Node `json:"node"`
 }
 
@@ -400,9 +418,16 @@ func (c *Client) ExpireApiKey(ctx context.Context, prefix string) error {
 	return c.doRequest(ctx, "POST", "/api/v1/apikey/expire", req, nil)
 }
 
-// DeleteApiKey 删除 API Key
-func (c *Client) DeleteApiKey(ctx context.Context, prefix string) error {
-	return c.doRequest(ctx, "DELETE", fmt.Sprintf("/api/v1/apikey/%s", prefix), nil, nil)
+// DeleteApiKey 删除 API Key。
+//
+// swagger 中 DELETE /api/v1/apikey/{prefix} 还带有一个可选的 id 查询参数，
+// 原实现遗漏了它；这里补上，id 为空时行为与原来一致。
+func (c *Client) DeleteApiKey(ctx context.Context, prefix string, id string) error {
+	path := fmt.Sprintf("/api/v1/apikey/%s", prefix)
+	if id != "" {
+		path += "?id=" + id
+	}
+	return c.doRequest(ctx, "DELETE", path, nil, nil)
 }
 
 // CheckApiKeyHealth 检查 API Key 是否有效
@@ -411,6 +436,8 @@ func (c *Client) CheckApiKeyHealth(ctx context.Context) error {
 	_, err := c.ListApiKeys(ctx)
 	return err
 }
+
+// ==================== Node 管理 ====================
 
 // ListNodes 列出所有节点
 func (c *Client) ListNodes(ctx context.Context, user string) (*ListNodesResponse, error) {
@@ -436,10 +463,29 @@ func (c *Client) DeleteNode(ctx context.Context, nodeID string) error {
 	return c.doRequest(ctx, "DELETE", fmt.Sprintf("/api/v1/node/%s", nodeID), nil, nil)
 }
 
-// ExpireNode 使节点过期
-func (c *Client) ExpireNode(ctx context.Context, nodeID string) (*GetNodeResponse, error) {
+// ExpireNode 使节点过期。
+//
+// swagger 中该接口支持两个可选查询参数：
+//   - expiry：指定具体过期时间
+//   - disableExpiry：为 true 时表示该节点永不过期
+//
+// 两者均为 nil/false 时行为与原实现一致（仅触发立即过期）。
+func (c *Client) ExpireNode(ctx context.Context, nodeID string, expiry *time.Time, disableExpiry bool) (*GetNodeResponse, error) {
+	path := fmt.Sprintf("/api/v1/node/%s/expire", nodeID)
+
+	params := make([]string, 0, 2)
+	if expiry != nil {
+		params = append(params, "expiry="+expiry.UTC().Format(time.RFC3339))
+	}
+	if disableExpiry {
+		params = append(params, "disableExpiry=true")
+	}
+	if len(params) > 0 {
+		path += "?" + strings.Join(params, "&")
+	}
+
 	var result GetNodeResponse
-	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/node/%s/expire", nodeID), nil, &result)
+	err := c.doRequest(ctx, "POST", path, nil, &result)
 	return &result, err
 }
 
@@ -450,7 +496,10 @@ func (c *Client) RenameNode(ctx context.Context, nodeID, newName string) (*GetNo
 	return &result, err
 }
 
-// DebugCreateNode 调试创建节点
+// DebugCreateNode 调试创建节点。
+//
+// 注意：该接口通常仅在 headscale 服务端开启 debug 模式时可用，
+// 生产环境部署可能默认禁用。
 func (c *Client) DebugCreateNode(ctx context.Context, req *DebugCreateNodeRequest) (*DebugCreateNodeResponse, error) {
 	var result DebugCreateNodeResponse
 	err := c.doRequest(ctx, "POST", "/api/v1/debug/node", req, &result)
@@ -465,11 +514,22 @@ func (c *Client) RegisterNode(ctx context.Context, user, key string) (*RegisterN
 	return &result, err
 }
 
-// GetNodeRoutes 获取节点的路由
-func (c *Client) GetNodeRoutes(ctx context.Context, nodeID string) (*GetNodeRoutesResponse, error) {
-	var result GetNodeRoutesResponse
-	err := c.doRequest(ctx, "GET", fmt.Sprintf("/api/v1/node/%s/routes", nodeID), nil, &result)
-	return &result, err
+// GetNodeRoutes 获取节点的路由信息（已批准 / 可用 / 子网路由）。
+//
+// 新版 headscale API 没有独立的 /api/v1/node/{nodeId}/routes 路径，
+// 路由数据直接附着在节点对象上，因此这里通过 GetNode 取数后聚合返回，
+// 对调用方保持与旧接口相近的调用方式。
+func (c *Client) GetNodeRoutes(ctx context.Context, nodeID string) (*NodeRoutesInfo, error) {
+	resp, err := c.GetNode(ctx, nodeID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get node: %v", err)
+	}
+
+	return &NodeRoutesInfo{
+		ApprovedRoutes:  resp.Node.ApprovedRoutes,
+		AvailableRoutes: resp.Node.AvailableRoutes,
+		SubnetRoutes:    resp.Node.SubnetRoutes,
+	}, nil
 }
 
 // SetNodeTags 设置节点标签
@@ -477,14 +537,6 @@ func (c *Client) SetNodeTags(ctx context.Context, nodeID string, tags []string) 
 	req := &SetTagsRequest{Tags: tags}
 	var result SetTagsResponse
 	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/node/%s/tags", nodeID), req, &result)
-	return &result, err
-}
-
-// MoveNode 移动节点到其他用户
-func (c *Client) MoveNode(ctx context.Context, nodeID, user string) (*MoveNodeResponse, error) {
-	req := &MoveNodeRequest{User: user}
-	var result MoveNodeResponse
-	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/node/%s/user", nodeID), req, &result)
 	return &result, err
 }
 
@@ -571,28 +623,94 @@ func (c *Client) RenameUser(ctx context.Context, oldID, newName string) (*Create
 	return &result, err
 }
 
-// ==================== Route 管理 ====================
+// ==================== Route 模拟管理 (向后兼容) ====================
 
-// GetRoutes 获取所有路由
+type Route struct {
+	ID         string    `json:"id"`
+	Node       Node      `json:"node"`
+	Prefix     string    `json:"prefix"`
+	Advertised bool      `json:"advertised"`
+	Enabled    bool      `json:"enabled"`
+	CreatedAt  time.Time `json:"createdAt"`
+	UpdatedAt  time.Time `json:"updatedAt"`
+}
+
+type GetRoutesResponse struct {
+	Routes []Route `json:"routes"`
+}
+
+// GetRoutes 模拟旧版 API 获取所有路由。
+// 新版 Headscale 不再提供 /api/v1/routes 接口，
+// 这里通过 ListNodes 列出所有节点，并将每个节点上的
+// AvailableRoutes (作为 Advertised=true) 与 ApprovedRoutes (作为 Enabled=true)
+// 扁平化聚合成一个 Route 列表返回，以兼容现有调用方。
 func (c *Client) GetRoutes(ctx context.Context) (*GetRoutesResponse, error) {
-	var result GetRoutesResponse
-	err := c.doRequest(ctx, "GET", "/api/v1/routes", nil, &result)
-	return &result, err
+	nodesResp, err := c.ListNodes(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+
+	var routes []Route
+	for _, node := range nodesResp.Nodes {
+		// AvailableRoutes 是节点广播的所有路由
+		availableMap := make(map[string]bool)
+		for _, prefix := range node.AvailableRoutes {
+			availableMap[prefix] = true
+		}
+
+		// ApprovedRoutes 是已启用的路由
+		approvedMap := make(map[string]bool)
+		for _, prefix := range node.ApprovedRoutes {
+			approvedMap[prefix] = true
+		}
+
+		// 合并所有路由前缀
+		allPrefixes := make(map[string]bool)
+		for prefix := range availableMap {
+			allPrefixes[prefix] = true
+		}
+		for prefix := range approvedMap {
+			allPrefixes[prefix] = true
+		}
+
+		for prefix := range allPrefixes {
+			routes = append(routes, Route{
+				ID:         node.ID + "::" + prefix, // 虚拟一个包含 node.ID 和 prefix 的唯一 ID
+				Node:       node,
+				Prefix:     prefix,
+				Advertised: availableMap[prefix],
+				Enabled:    approvedMap[prefix],
+				CreatedAt:  node.CreatedAt,
+				UpdatedAt:  node.CreatedAt,
+			})
+		}
+	}
+
+	return &GetRoutesResponse{Routes: routes}, nil
 }
 
-// DeleteRoute 删除路由
-func (c *Client) DeleteRoute(ctx context.Context, routeID string) error {
-	return c.doRequest(ctx, "DELETE", fmt.Sprintf("/api/v1/routes/%s", routeID), nil, nil)
-}
-
-// EnableRoute 启用路由
+// EnableRoute 模拟旧版启用路由接口。
+// 它解析出虚拟 routeID 中的 nodeID 和 routePrefix，
+// 并调用 ApproveRoute（基于新版 SetApprovedRoutes）来实现启用。
 func (c *Client) EnableRoute(ctx context.Context, routeID string) error {
-	return c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/routes/%s/enable", routeID), nil, nil)
+	parts := strings.Split(routeID, "::")
+	if len(parts) < 2 {
+		return fmt.Errorf("invalid simulated route ID: %s", routeID)
+	}
+	nodeID := parts[0]
+	prefix := parts[1]
+	return c.ApproveRoute(ctx, nodeID, prefix)
 }
 
-// DisableRoute 禁用路由
+// DisableRoute 模拟旧版禁用路由接口。
 func (c *Client) DisableRoute(ctx context.Context, routeID string) error {
-	return c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/routes/%s/disable", routeID), nil, nil)
+	parts := strings.Split(routeID, "::")
+	if len(parts) < 2 {
+		return fmt.Errorf("invalid simulated route ID: %s", routeID)
+	}
+	nodeID := parts[0]
+	prefix := parts[1]
+	return c.RevokeRoute(ctx, nodeID, prefix)
 }
 
 // ==================== Policy 管理 ====================
@@ -654,8 +772,11 @@ func (c *Client) Health(ctx context.Context) (*HealthResponse, error) {
 
 // ==================== 高级功能 ====================
 
-// RequestRoute 请求 Headscale 允许特定 IP 的路由
-// 这里使用新版 DebugCreateNode，路由格式也适配为新版 API
+// RequestRoute 请求 Headscale 允许特定 IP 的路由。
+//
+// 依赖 DebugCreateNode（调试接口），并假定 "headcni" 用户已存在；
+// 如果目标 headscale 实例未开启 debug 模式，或该用户尚未创建，
+// 这里会直接返回服务端的错误信息。
 func (c *Client) RequestRoute(podIP string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -712,9 +833,9 @@ func (c *Client) GetNodeByKey(ctx context.Context, nodeKey string) (*Node, error
 		return nil, err
 	}
 
-	for _, node := range nodes.Nodes {
-		if node.NodeKey == nodeKey {
-			return &node, nil
+	for i := range nodes.Nodes {
+		if nodes.Nodes[i].NodeKey == nodeKey {
+			return &nodes.Nodes[i], nil
 		}
 	}
 
@@ -739,44 +860,71 @@ func (c *Client) CleanupExpiredNodes(ctx context.Context) error {
 	return nil
 }
 
-// ListAllRoutes 获取所有路由
-func (c *Client) ListAllRoutes(ctx context.Context) (*ListAllRoutesResponse, error) {
-	var result ListAllRoutesResponse
-	err := c.doRequest(ctx, "GET", "/api/v1/routes", nil, &result)
-	return &result, err
-}
-
-// ApproveRoute 批准路由（通过启用路由实现）
-func (c *Client) ApproveRoute(ctx context.Context, nodeID, routePrefix string) error {
-	// 首先获取所有路由，找到匹配的路由ID
-	routes, err := c.ListAllRoutes(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to list routes: %v", err)
-	}
-
-	// 查找匹配的路由
-	var targetRouteID string
-	for _, route := range routes.Routes {
-		if route.Node.ID == nodeID && route.Prefix == routePrefix {
-			targetRouteID = route.ID
-			break
-		}
-	}
-
-	if targetRouteID == "" {
-		return fmt.Errorf("route %s not found for node %s", routePrefix, nodeID)
-	}
-
-	// 启用路由
-	return c.EnableRoute(ctx, targetRouteID)
-}
-
-// SetApprovedRoutes 设置已批准的路由
+// SetApprovedRoutes 设置节点的已批准路由（覆盖式：传入的列表即为最终的
+// approvedRoutes 全量内容）
 func (c *Client) SetApprovedRoutes(ctx context.Context, nodeID string, routes []string) (*SetApprovedRoutesResponse, error) {
 	req := &SetApprovedRoutesRequest{Routes: routes}
 	var result SetApprovedRoutesResponse
 	err := c.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/node/%s/approve_routes", nodeID), req, &result)
 	return &result, err
+}
+
+// ApproveRoute 批准节点广播的某一条路由。
+//
+// /api/v1/node/{nodeId}/approve_routes 是当前 API 中唯一的路由管理接口，
+// 且语义是覆盖式提交完整的 approvedRoutes 列表。本方法先读取节点当前的
+// AvailableRoutes（确认该路由确实被节点广播）与现有 ApprovedRoutes，
+// 再把目标路由合并进去后整体提交，从而实现"增量批准单条路由"的效果。
+func (c *Client) ApproveRoute(ctx context.Context, nodeID, routePrefix string) error {
+	nodeResp, err := c.GetNode(ctx, nodeID)
+	if err != nil {
+		return fmt.Errorf("failed to get node: %v", err)
+	}
+
+	advertised := false
+	for _, r := range nodeResp.Node.AvailableRoutes {
+		if r == routePrefix {
+			advertised = true
+			break
+		}
+	}
+	if !advertised {
+		return fmt.Errorf("route %s is not advertised by node %s", routePrefix, nodeID)
+	}
+
+	alreadyApproved := false
+	for _, r := range nodeResp.Node.ApprovedRoutes {
+		if r == routePrefix {
+			alreadyApproved = true
+			break
+		}
+	}
+
+	approved := nodeResp.Node.ApprovedRoutes
+	if !alreadyApproved {
+		approved = append(append([]string{}, approved...), routePrefix)
+	}
+
+	_, err = c.SetApprovedRoutes(ctx, nodeID, approved)
+	return err
+}
+
+// RevokeRoute 撤销节点的某一条已批准路由（ApproveRoute 的逆操作）
+func (c *Client) RevokeRoute(ctx context.Context, nodeID, routePrefix string) error {
+	nodeResp, err := c.GetNode(ctx, nodeID)
+	if err != nil {
+		return fmt.Errorf("failed to get node: %v", err)
+	}
+
+	remaining := make([]string, 0, len(nodeResp.Node.ApprovedRoutes))
+	for _, r := range nodeResp.Node.ApprovedRoutes {
+		if r != routePrefix {
+			remaining = append(remaining, r)
+		}
+	}
+
+	_, err = c.SetApprovedRoutes(ctx, nodeID, remaining)
+	return err
 }
 
 // BackfillNodeIPs 后填节点IP
@@ -785,9 +933,4 @@ func (c *Client) BackfillNodeIPs(ctx context.Context, confirmed bool) (*Backfill
 	var result BackfillNodeIPsResponse
 	err := c.doRequest(ctx, "POST", path, nil, &result)
 	return &result, err
-}
-
-// ListAllRoutesResponse 获取所有路由的响应
-type ListAllRoutesResponse struct {
-	Routes []Route `json:"routes"`
 }

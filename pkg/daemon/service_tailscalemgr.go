@@ -1594,11 +1594,26 @@ func (tsm *TailscaleService) refreshAuthKeyFromHeadscale() error {
 		aclTags = append(aclTags, nodeTag)
 	}
 
-	logging.Infof("为用户创建预授权密钥: %s, 标签: %v", user, aclTags)
+	// 查询用户以获取数值ID (新版 Headscale 预授权密钥需要用户的数值ID，不能使用用户名字符串)
+	finalUser := user
+	usersResp, err := tsm.preparer.GetHeadscaleClient().ListUsers(context.Background(), "", user, "")
+	if err == nil && usersResp != nil {
+		for _, u := range usersResp.Users {
+			if u.Name == user {
+				finalUser = u.ID
+				logging.Infof("Found headscale user ID: %s for name: %s", finalUser, user)
+				break
+			}
+		}
+	} else {
+		logging.Warnf("Failed to query headscale user ID for %s, will fallback to username: %v", user, err)
+	}
+
+	logging.Infof("为用户创建预授权密钥: %s (ID: %s), 标签: %v", user, finalUser, aclTags)
 
 	// 创建预授权密钥请求
 	preAuthKeyReq := &headscale.CreatePreAuthKeyRequest{
-		User:       user,
+		User:       finalUser,
 		Reusable:   false, // 一次性使用
 		Ephemeral:  false, // 非临时节点
 		AclTags:    aclTags,
