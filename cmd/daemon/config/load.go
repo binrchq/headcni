@@ -14,15 +14,26 @@ import (
 // LoadConfigWithPriority loads configuration with priority order
 // Priority: command line args > environment variables > config file > default constants
 func LoadConfigWithPriority(cmd *cobra.Command) (*Config, error) {
-	// 1. Create default configuration (lowest priority)
-	cfg := &Config{}
+	// 1. 从内置默认配置起（最低优先级）。之前这里用空 &Config{}，导致 DefaultConfig()
+	//    里的默认值（Headscale.Retries=3、Tailscale.InterfaceName=headcni01、CNIPlugins 等）
+	//    完全不生效。
+	cfg, err := DefaultConfig()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to build default config")
+	}
 
-	// 2. Load configuration file (medium priority - persistent settings)
+	// 2. 用配置文件覆盖默认值（中优先级）。直接把文件 YAML 叠加到已含默认值的结构上：
+	//    yaml.Unmarshal 只覆盖文件中出现的字段，缺省字段保留默认值。这取代了之前只拷贝
+	//    部分字段、会静默丢弃 Retries/Timeout/InterfaceName/CNIPlugins 等的 mergeConfig。
 	configFile, _ := cmd.Flags().GetString("config")
 	cfg.ConfigPath = configFile
 	if configFile != "" {
-		if err := loadConfigFile(cfg, configFile); err != nil {
-			return nil, errors.Wrap(err, "failed to load config file")
+		data, rerr := os.ReadFile(configFile)
+		if rerr != nil {
+			return nil, errors.Wrapf(rerr, "failed to read config file %s", configFile)
+		}
+		if uerr := yaml.Unmarshal(data, cfg); uerr != nil {
+			return nil, errors.Wrapf(uerr, "failed to parse config file %s", configFile)
 		}
 	}
 
@@ -32,19 +43,12 @@ func LoadConfigWithPriority(cmd *cobra.Command) (*Config, error) {
 	// 4. Apply command line argument overrides (highest priority - debug/temporary)
 	applyCommandLineOverrides(cfg, cmd)
 
-	return cfg, nil
-}
-
-// loadConfigFile loads configuration from file and merges with existing config
-func loadConfigFile(cfg *Config, configFile string) error {
-	loadedCfg, err := LoadConfig(configFile)
-	if err != nil {
-		return err
+	// 5. 校验配置（之前 Validate 从未被调用）
+	if verr := cfg.Validate(); verr != nil {
+		return nil, errors.Wrap(verr, "config validation failed")
 	}
 
-	// Merge configuration file into default configuration
-	mergeConfig(cfg, loadedCfg)
-	return nil
+	return cfg, nil
 }
 
 // LoadConfig 从文件加载配置
@@ -183,103 +187,5 @@ func applyCommandLineOverrides(cfg *Config, cmd *cobra.Command) {
 	}
 	if magicDNSEnabled, _ := cmd.Flags().GetBool("magic-dns-enabled"); magicDNSEnabled {
 		cfg.DNS.MagicDNS.Enabled = magicDNSEnabled
-	}
-}
-
-// mergeConfig merges configuration, ensuring existing values are not overwritten
-func mergeConfig(target, source *Config) {
-	// HeadScale configuration
-	if source.Headscale.URL != "" {
-		target.Headscale.URL = source.Headscale.URL
-	}
-	if source.Headscale.AuthKey != "" {
-		target.Headscale.AuthKey = source.Headscale.AuthKey
-	}
-
-	// Tailscale configuration
-	if source.Tailscale.Mode != "" {
-		target.Tailscale.Mode = source.Tailscale.Mode
-	}
-	if source.Tailscale.URL != "" {
-		target.Tailscale.URL = source.Tailscale.URL
-	}
-	if source.Tailscale.Socket.Path != "" {
-		target.Tailscale.Socket.Path = source.Tailscale.Socket.Path
-	}
-	if source.Tailscale.MTU > 0 {
-		target.Tailscale.MTU = source.Tailscale.MTU
-	}
-	if source.Tailscale.AcceptDNS {
-		target.Tailscale.AcceptDNS = source.Tailscale.AcceptDNS
-	}
-	if source.Tailscale.Hostname.Prefix != "" {
-		target.Tailscale.Hostname.Prefix = source.Tailscale.Hostname.Prefix
-	}
-	if source.Tailscale.Hostname.Type != "" {
-		target.Tailscale.Hostname.Type = source.Tailscale.Hostname.Type
-	}
-	if source.Tailscale.User != "" {
-		target.Tailscale.User = source.Tailscale.User
-	}
-	if len(source.Tailscale.Tags) > 0 {
-		target.Tailscale.Tags = source.Tailscale.Tags
-	}
-
-	// Network configuration
-	if source.Network.PodCIDR.Base != "" {
-		target.Network.PodCIDR.Base = source.Network.PodCIDR.Base
-	}
-	if source.Network.ServiceCIDR != "" {
-		target.Network.ServiceCIDR = source.Network.ServiceCIDR
-	}
-	if source.Network.MTU > 0 {
-		target.Network.MTU = source.Network.MTU
-	}
-	if source.Network.EnableIPv6 {
-		target.Network.EnableIPv6 = source.Network.EnableIPv6
-	}
-	if source.Network.EnableNetworkPolicy {
-		target.Network.EnableNetworkPolicy = source.Network.EnableNetworkPolicy
-	}
-
-	// IPAM configuration
-	if source.IPAM.Type != "" {
-		target.IPAM.Type = source.IPAM.Type
-	}
-	if source.IPAM.Strategy != "" {
-		target.IPAM.Strategy = source.IPAM.Strategy
-	}
-	if source.IPAM.GCInterval != "" {
-		target.IPAM.GCInterval = source.IPAM.GCInterval
-	}
-
-	// DNS configuration
-	if source.DNS.MagicDNS.Enabled {
-		target.DNS.MagicDNS.Enabled = source.DNS.MagicDNS.Enabled
-	}
-	if len(source.DNS.MagicDNS.Nameservers) > 0 {
-		target.DNS.MagicDNS.Nameservers = source.DNS.MagicDNS.Nameservers
-	}
-	if len(source.DNS.MagicDNS.SearchDomains) > 0 {
-		target.DNS.MagicDNS.SearchDomains = source.DNS.MagicDNS.SearchDomains
-	}
-	if len(source.DNS.MagicDNS.Options) > 0 {
-		target.DNS.MagicDNS.Options = source.DNS.MagicDNS.Options
-	}
-
-	// Monitoring configuration
-	if source.Monitoring.Enabled {
-		target.Monitoring.Enabled = source.Monitoring.Enabled
-	}
-	if source.Monitoring.Port > 0 {
-		target.Monitoring.Port = source.Monitoring.Port
-	}
-	if source.Monitoring.Path != "" {
-		target.Monitoring.Path = source.Monitoring.Path
-	}
-
-	// Logging configuration
-	if source.Daemon.LogLevel != "" {
-		target.Daemon.LogLevel = source.Daemon.LogLevel
 	}
 }

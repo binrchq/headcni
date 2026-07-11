@@ -364,21 +364,47 @@ func (s *PodMonitoringService) checkCNIConfiguration(podCIDR string) error {
 		return fmt.Errorf("CNI config manager not available")
 	}
 
-	// 读取当前 CNI 配置
+	// 1. 确认 conflist 中存在 headcni 插件（结构性检查）
 	configList, err := cniConfigManager.ReadConfigList()
 	if err != nil {
 		return fmt.Errorf("failed to read CNI configuration: %v", err)
 	}
-
-	// 检查 Pod CIDR 是否匹配
+	hasHeadcni := false
 	for _, plugin := range configList.Plugins {
-		if plugin["type"] == "headcni" && plugin["pod_cidr"] == podCIDR {
-			logging.Debugf("CNI configuration is up to date for Pod CIDR: %s", podCIDR)
-			return nil
+		if plugin["type"] == "headcni" {
+			hasHeadcni = true
+			break
 		}
 	}
+	if !hasHeadcni {
+		return fmt.Errorf("headcni plugin not found in CNI configuration")
+	}
 
-	return fmt.Errorf("CNI configuration is outdated for Pod CIDR: %s", podCIDR)
+	// 2. Pod CIDR 实际存放在 env.yaml 的 subnet 字段（GenerateConfigList 不会把
+	//    pod_cidr 写进 conflist 插件），因此必须和 CniEnv 比较，而不是 plugin["pod_cidr"]。
+	cniEnv, err := cniConfigManager.ReadCniEnv()
+	if err != nil {
+		return fmt.Errorf("failed to read CNI env: %v", err)
+	}
+
+	// podCIDR 可能是 "v4" 或 "v4,v6" 双栈格式
+	cidrs := strings.Split(podCIDR, ",")
+	wantV4 := ""
+	if len(cidrs) > 0 {
+		wantV4 = strings.TrimSpace(cidrs[0])
+	}
+	wantV6 := ""
+	if len(cidrs) > 1 {
+		wantV6 = strings.TrimSpace(cidrs[1])
+	}
+
+	if cniEnv.Subnet != wantV4 || (wantV6 != "" && cniEnv.IPv6Sub != wantV6) {
+		return fmt.Errorf("CNI configuration is outdated for Pod CIDR: %s (env subnet=%s ipv6=%s)",
+			podCIDR, cniEnv.Subnet, cniEnv.IPv6Sub)
+	}
+
+	logging.Debugf("CNI configuration is up to date for Pod CIDR: %s", podCIDR)
+	return nil
 }
 
 // attemptNetworkRepair 尝试修复网络配置

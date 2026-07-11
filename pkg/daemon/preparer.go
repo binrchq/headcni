@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"binrc.com/headcni/pkg/constants"
 	"binrc.com/headcni/pkg/headscale"
 	"binrc.com/headcni/pkg/ip"
+	"binrc.com/headcni/pkg/ipam"
 	"binrc.com/headcni/pkg/k8s"
 	"binrc.com/headcni/pkg/lease"
 	"binrc.com/headcni/pkg/logging"
@@ -36,6 +38,8 @@ type Preparer struct {
 	cniConfigManager *cni.CNIConfigManager
 	tailscaleService *tailscale.ServiceManager
 	runtablesManager runtables.Runtables
+	ipamManager      *ipam.IPAMManager
+	ipamGC           *ipam.GarbageCollector
 
 	// 状态 (暂时简化，后续可以扩展)
 
@@ -140,8 +144,73 @@ func (p *Preparer) prepare() error {
 	}
 	logging.Infof("✓ MASQUERADE rules setup successfully")
 
+	// 9. 初始化 IPAM Manager
+	logging.Infof("Initializing IPAM Manager...")
+	if err := p.initIPAMManager(); err != nil {
+		return fmt.Errorf("failed to initialize IPAM manager: %w", err)
+	}
+	logging.Infof("✓ IPAM Manager initialized successfully")
+
 	return nil
 }
+
+// initIPAMManager 初始化 IPAM Manager
+func (p *Preparer) initIPAMManager() error {
+	// 获取当前节点信息
+	node, err := p.k8sClient.GetCurrentNode()
+	if err != nil {
+		return fmt.Errorf("failed to get current node: %w", err)
+	}
+
+	// 获取节点的 Pod CIDR
+	currentPodCIDR, err := p.k8sClient.Nodes().GetPodCIDR(node.Name)
+	if err != nil {
+		return fmt.Errorf("failed to get pod CIDR: %w", err)
+	}
+
+	// 解析 Pod CIDR
+	_, podNet, err := net.ParseCIDR(currentPodCIDR)
+	if err != nil {
+		return fmt.Errorf("failed to parse pod CIDR %s: %w", currentPodCIDR, err)
+	}
+
+	// 创建 IPAM Manager
+	ipamManager, err := ipam.NewIPAMManager(node.Name, podNet)
+	if err != nil {
+		return fmt.Errorf("failed to create IPAM manager: %w", err)
+	}
+
+	p.ipamManager = ipamManager
+	logging.Infof("IPAM Manager initialized for node %s with CIDR %s", node.Name, currentPodCIDR)
+
+	// 创建 IPAM 垃圾回收器
+	ipamGC := ipam.NewGarbageCollector(ipamManager, &k8sPodValidator{client: p.k8sClient})
+	p.ipamGC = ipamGC
+	logging.Infof("IPAM Garbage Collector created (interval: 5m, maxAge: 10m)")
+
+	return nil
+}
+
+// k8sPodValidator 实现 PodValidator 接口，用于验证 Pod 是否存在
+type k8sPodValidator struct {
+	client k8s.Client
+}
+
+func (v *k8sPodValidator) PodExists(namespace, name string) (bool, error) {
+	pods, err := v.client.Pods().List(context.Background(), namespace, nil)
+	if err != nil {
+		return false, fmt.Errorf("failed to list pods in namespace %s: %w", namespace, err)
+	}
+
+	for _, pod := range pods {
+		if pod.Name == name && pod.Namespace == namespace {
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
 func (p *Preparer) setupMasqRules(ctx context.Context) error {
 	// 获取当前节点信息
 	node, err := p.k8sClient.GetCurrentNode()
@@ -361,6 +430,8 @@ func (p *Preparer) addCleanup(cleanup func() error) {
 func (p *Preparer) GetHeadscaleClient() *headscale.Client       { return p.headscaleClient }
 func (p *Preparer) GetTailscaleClient() *tailscale.SimpleClient { return p.tailscaleClient }
 func (p *Preparer) GetK8sClient() k8s.Client                    { return p.k8sClient }
+func (p *Preparer) GetIPAMManager() *ipam.IPAMManager           { return p.ipamManager }
+func (p *Preparer) GetIPAMGC() *ipam.GarbageCollector           { return p.ipamGC }
 
 func (p *Preparer) GetCNIConfigManager() *cni.CNIConfigManager     { return p.cniConfigManager }
 func (p *Preparer) GetTailscaleService() *tailscale.ServiceManager { return p.tailscaleService }

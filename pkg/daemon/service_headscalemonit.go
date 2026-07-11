@@ -187,8 +187,14 @@ func (s *HeadscaleHealthService) performHealthCheck(ctx context.Context) error {
 			return err
 		}
 	} else {
-		if hostnameBytes, err := os.ReadFile(filepath.Dir(s.preparer.GetConfig().Tailscale.Socket.Path) + "/hostname"); err == nil {
-			hostname = string(hostnameBytes)
+		// Tailscale 服务在 daemon 模式把注册用 hostname 写在 state 目录下（见
+		// service_tailscalemgr.go 的 initDaemonEnv/readHostNameInDomain），注册到 Headscale 的
+		// 节点名即该文件内容（<Prefix>-xxxxx）。必须读同一个文件，否则永远匹配不到本机节点。
+		hostnamePath := filepath.Join(constants.DefaultTailscaleDaemonStateDir, "hostname")
+		if hostnameBytes, ferr := os.ReadFile(hostnamePath); ferr == nil {
+			hostname = strings.TrimSpace(string(hostnameBytes))
+		} else {
+			logging.Warnf("Failed to read tailscale hostname from %s: %v", hostnamePath, ferr)
 		}
 	}
 	// 2. 检查路由冲突

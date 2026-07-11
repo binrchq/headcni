@@ -224,9 +224,10 @@ func (tsm *TailscaleService) readHostNameInDomain(path string) string {
 			regexp.MustCompile("^[a-z0-9-]+$").MatchString(hostname)
 	}
 
-	// 尝试读取现有主机名
+	// 尝试读取现有主机名（必须 TrimSpace：文件常带尾部换行，否则会被 ^[a-z0-9-]+$
+	// 判为无效而重新生成新名，导致节点在 Headscale 反复重注册、遗留僵尸节点）
 	if hostnameBytes, err := os.ReadFile(path); err == nil {
-		hostname := string(hostnameBytes)
+		hostname := strings.TrimSpace(string(hostnameBytes))
 		if isValidHostname(hostname) {
 			return hostname
 		}
@@ -234,7 +235,9 @@ func (tsm *TailscaleService) readHostNameInDomain(path string) string {
 
 	// 生成新主机名并写入文件
 	hostname := generateHostname()
-	os.WriteFile(path, []byte(hostname), 0644)
+	if err := os.WriteFile(path, []byte(hostname), 0644); err != nil {
+		logging.Warnf("Failed to persist generated hostname to %s: %v", path, err)
+	}
 	return hostname
 }
 
@@ -474,20 +477,18 @@ func (tsm *TailscaleService) Stop(ctx context.Context) error {
 		return nil
 	}
 
-	// 清理 IP 规则
-	if cleanupErr := tsm.cleanupIPRules(); cleanupErr != nil {
-		logging.Warnf("Failed to cleanup IP rules: %v", cleanupErr)
-		// 不将清理失败作为主要错误返回，但记录警告
-	}
+	// 关键：优雅关闭（pod 停止/滚动升级）时【绝不】销毁数据面。
+	// headcni01 接口、ip rule(3151-3155)、tailscaled 进程都必须保留，
+	// 否则本节点所有 Pod 网络会随 pod 关闭而中断，滚动升级会逐节点拖垮集群。
+	// tailscaled 通过 PID 文件(checkExistingProcess) 在新 pod 启动时被重新接管，
+	// 因此这里只停掉本进程内的周期协程，不碰内核网络状态。
+	//
+	// 不调用 cleanupIPRules()：保留策略路由规则。
+	// 不调用 StopService()：保留 tailscaled 进程与 headcni01 接口。
+	// 真正需要销毁数据面的场景（如卸载 CNI）应由独立的显式清理入口处理，
+	// 不能挂在常规 Stop() 上。
 
-	// 停止 Tailscale 服务
-	var err error
-	if stopErr := tsm.preparer.GetTailscaleService().StopService(context.Background(), tsm.serviceName); stopErr != nil {
-		logging.Errorf("Failed to stop tailscale service: %v", stopErr)
-		err = stopErr
-	}
-
-	// 取消上下文
+	// 仅取消上下文，停掉 monitorAndMaintainRules 等 30s 周期协程。
 	if tsm.cancel != nil {
 		tsm.cancel()
 	}
@@ -497,10 +498,10 @@ func (tsm *TailscaleService) Stop(ctx context.Context) error {
 
 	// 更新健康状态
 	healthMgr := GetGlobalHealthManager()
-	healthMgr.UpdateServiceStatus(tsm.Name(), false, err)
+	healthMgr.UpdateServiceStatus(tsm.Name(), false, nil)
 
-	logging.Infof("Tailscale service stopped")
-	return err
+	logging.Infof("Tailscale service stopped (data plane preserved: headcni01 interface, ip rules and tailscaled kept alive)")
+	return nil
 }
 
 // =============================================================================
@@ -772,6 +773,18 @@ func (tsm *TailscaleService) determineAndExecuteAction(socketExists, stateExists
 	if !socketExists && !stateExists && !processExists && interfaceExists {
 		logging.Infof("Files missing but interface exists, cleaning up interface and starting fresh")
 		return tsm.cleanupInterfaceAndStartFresh()
+	}
+
+	// 情况6 前的保护：只要 tailscaled 进程仍在且健康，就绝不 kill+重启。
+	// 否则一些良性的状态组合（如接口名与 config.InterfaceName 不完全一致、
+	// state 文件落盘位置不同）会落到 catch-all，把一个健康运行的 tailscaled
+	// 每 15s 反复清理+重启，造成持续的数据面抖动。
+	if processExists {
+		if err := tsm.checkTailscaledHealth(); err == nil {
+			logging.Debugf("Tailscale daemon process healthy despite unusual state (socket=%v state=%v iface=%v), leaving it running",
+				socketExists, stateExists, interfaceExists)
+			return nil
+		}
 	}
 
 	// 情况6: 其他异常情况，需要清理和重建
@@ -1795,17 +1808,16 @@ func (tsm *TailscaleService) manageHeadscaleRoutes(podLocalCIDR, tailscaleIP str
 		return fmt.Errorf("failed to get routes: %v", err)
 	}
 
-	// 处理每个路由
+	// 只管理本机自己通告的 Pod CIDR 路由，且仅在未启用时才启用。
+	// 切勿对其它节点的路由调用 EnableRoute —— Headscale 的路由批准是全局生效的，
+	// 那会绕过路由审批、批准整个 tailnet 的所有子网路由，造成路由劫持/冲突，
+	// 并在每个 setup 周期对已启用路由重复发起大量多余的云端 API 调用。
 	for _, route := range routes.Routes {
-		if route.Prefix == podLocalCIDR {
-			if route.Enabled {
-				logging.Infof("Route %s is already enabled for our node", route.Prefix)
-			} else {
-				logging.Infof("Enabling route %s for our node", route.Prefix)
-				if err := tsm.preparer.GetHeadscaleClient().EnableRoute(context.Background(), route.ID); err != nil {
-					logging.Warnf("Failed to enable route %s: %v", route.ID, err)
-				}
-			}
+		if route.Prefix != podLocalCIDR {
+			continue
+		}
+		if route.Enabled {
+			logging.Infof("Route %s is already enabled for our node", route.Prefix)
 		} else {
 			logging.Infof("Enabling route %s for our node", route.Prefix)
 			if err := tsm.preparer.GetHeadscaleClient().EnableRoute(context.Background(), route.ID); err != nil {

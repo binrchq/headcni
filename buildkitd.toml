@@ -1,0 +1,7 @@
+[worker.oci]
+  gcthreshold = 67108864
+
+[http]
+  proxy = "http://192.168.6.185:7897"
+  https_proxy = "http://192.168.6.185:7897"
+  no_proxy = "localhost,127.0.0.1"

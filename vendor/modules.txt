@@ -87,7 +87,6 @@ github.com/go-json-experiment/json/internal/jsonflags
 github.com/go-json-experiment/json/internal/jsonopts
 github.com/go-json-experiment/json/internal/jsonwire
 github.com/go-json-experiment/json/jsontext
-github.com/go-json-experiment/json/v1
 # github.com/go-logr/logr v1.4.3
 ## explicit; go 1.18
 github.com/go-logr/logr
@@ -928,8 +927,8 @@ sigs.k8s.io/structured-merge-diff/v6/value
 # sigs.k8s.io/yaml v1.6.0
 ## explicit; go 1.22
 sigs.k8s.io/yaml
-# tailscale.com v1.100.0 => ../tailscale-tune
-## explicit; go 1.26
+# tailscale.com v1.98.4 => ../tailscale-tune
+## explicit; go 1.26.3
 tailscale.com
 tailscale.com/appc
 tailscale.com/atomicfile
@@ -1010,14 +1009,12 @@ tailscale.com/net/ping
 tailscale.com/net/portmapper
 tailscale.com/net/portmapper/portmappertype
 tailscale.com/net/proxymux
-tailscale.com/net/routecheck
 tailscale.com/net/sockopts
 tailscale.com/net/socks5
 tailscale.com/net/sockstats
 tailscale.com/net/stun
 tailscale.com/net/tlsdial
 tailscale.com/net/tlsdial/blockblame
-tailscale.com/net/traffic
 tailscale.com/net/tsaddr
 tailscale.com/net/tsdial
 tailscale.com/net/tshttpproxy

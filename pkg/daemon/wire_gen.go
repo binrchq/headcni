@@ -10,6 +10,7 @@ import (
 	"context"
 
 	"binrc.com/headcni/cmd/daemon/config"
+	"binrc.com/headcni/pkg/logging"
 	"github.com/google/wire"
 )
 
@@ -54,6 +55,14 @@ func ProvideDaemonFromPreparer(cfg *config.Config, preparer *Preparer) (*Daemon,
 	serviceManager.RegisterService(NewHeadscaleHealthService(preparer))
 	serviceManager.RegisterService(NewTailscaleService(preparer))
 	serviceManager.RegisterService(NewMonitoringService(preparer))
+	serviceManager.RegisterService(NewIPAMGCService(preparer))
+
+	// 注册 host-local IPAM GC 服务（清理 host-local 泄漏的 IP 分配文件）
+	if hostLocalGC, err := NewHostLocalGCService(); err != nil {
+		logging.Warnf("Failed to create host-local GC service, continuing without it: %v", err)
+	} else {
+		serviceManager.RegisterService(hostLocalGC)
+	}
 
 	daemon := NewDaemon(cfg, preparer, serviceManager)
 

@@ -466,13 +466,10 @@ func (c *client) GetCurrentNodeName() (string, error) {
 		return nodeName, nil
 	}
 
-	// 从主机名获取
-	hostname, err := os.Hostname()
-	if err != nil {
-		return "", fmt.Errorf("failed to get hostname: %w", err)
-	}
-
-	return hostname, nil
+	// 不再用 os.Hostname() 兜底：在 Pod 中 hostname 是 Pod 名而非 Node 名，
+	// 会让 GetPodCIDR(nodeName) 恒返回 NotFound 并使 repair 逻辑永久失败。
+	// NODE_NAME 必须由 Downward API (spec.nodeName) 注入。
+	return "", fmt.Errorf("NODE_NAME environment variable not set; it must be injected via Downward API (spec.nodeName)")
 }
 
 // GetCurrentNode 获取当前节点信息
@@ -527,7 +524,7 @@ func (c *client) ConfigMaps() ConfigMapInterface {
 		klog.Errorf("Permission denied for ConfigMaps interface: %v", err)
 		return nil
 	}
-	return nil
+	return &configMapClient{client: c}
 }
 
 // getClientset 获取 clientset（内部使用）

@@ -6,4 +6,5 @@ const (
 	ServiceNamePodMonitoring   = "PodMonitoringService"
 	ServiceNameHeadscaleHealth = "HeadscaleHealthService"
 	ServiceNameTailscale       = "TailscaleService"
+	ServiceNameHostLocalGC     = "HostLocalGCService"
 )

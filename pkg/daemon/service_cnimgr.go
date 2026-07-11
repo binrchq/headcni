@@ -154,13 +154,43 @@ func (s *CNIService) createCNIServerWithRouteValidation() *cni.Server {
 
 // handleAllocateWithValidation 处理分配请求并验证路由
 func (s *CNIService) handleAllocateWithValidation(req *cni.CNIRequest) *cni.CNIResponse {
-	logging.Infof("CNI allocate request: namespace=%s, pod=%s, localPool=%s",
-		req.Namespace, req.PodName, req.LocalPool)
+	logging.Infof("CNI allocate request: namespace=%s, pod=%s, containerID=%s, localPool=%s",
+		req.Namespace, req.PodName, req.ContainerID, req.LocalPool)
+
+	// 分配 IP 地址
+	ipamMgr := s.preparer.GetIPAMManager()
+	if ipamMgr == nil {
+		return &cni.CNIResponse{
+			Success: false,
+			Error:   "IPAM manager not available",
+		}
+	}
+
+	allocation, err := ipamMgr.AllocateIP(
+		context.Background(),
+		req.Namespace,
+		req.PodName,
+		req.ContainerID,
+	)
+	if err != nil {
+		logging.Errorf("Failed to allocate IP: %v", err)
+		return &cni.CNIResponse{
+			Success: false,
+			Error:   fmt.Sprintf("IP allocation failed: %v", err),
+		}
+	}
+
+	logging.Infof("Allocated IP %s for pod %s/%s (containerID: %s)",
+		allocation.IP.String(), req.Namespace, req.PodName, req.ContainerID)
 
 	// 如果请求包含 local pool CIDR，验证路由状态
 	if req.LocalPool != "" {
 		if err := s.validateRouteStatus(req.LocalPool); err != nil {
 			logging.Warnf("Route validation failed for CIDR %s: %v", req.LocalPool, err)
+			// 路由验证失败时，释放已分配的 IP
+			if releaseErr := ipamMgr.ReleaseIP(context.Background(), req.Namespace, req.PodName); releaseErr != nil {
+				logging.Errorf("Failed to release IP after route validation failure: %v", releaseErr)
+			}
 			return &cni.CNIResponse{
 				Success: false,
 				Error:   fmt.Sprintf("route validation failed: %v", err),
@@ -168,16 +198,41 @@ func (s *CNIService) handleAllocateWithValidation(req *cni.CNIRequest) *cni.CNIR
 		}
 	}
 
-	// 执行默认的分配逻辑
+	// 返回成功响应，包含分配的 IP
 	return &cni.CNIResponse{
 		Success: true,
+		Data: map[string]interface{}{
+			"ip": allocation.IP.String(),
+		},
 	}
 }
 
 // handleReleaseWithValidation 处理释放请求
 func (s *CNIService) handleReleaseWithValidation(req *cni.CNIRequest) *cni.CNIResponse {
-	logging.Infof("CNI release request: namespace=%s, pod=%s", req.Namespace, req.PodName)
-	// 执行默认的释放逻辑
+	logging.Infof("CNI release request: namespace=%s, pod=%s, containerID=%s",
+		req.Namespace, req.PodName, req.ContainerID)
+
+	// 释放 IP 地址
+	ipamMgr := s.preparer.GetIPAMManager()
+	if ipamMgr == nil {
+		logging.Warnf("IPAM manager not available, skipping IP release")
+		return &cni.CNIResponse{Success: true} // 按照 CNI 规范，DEL 应该是幂等的
+	}
+
+	err := ipamMgr.ReleaseIP(
+		context.Background(),
+		req.Namespace,
+		req.PodName,
+	)
+	if err != nil {
+		logging.Errorf("Failed to release IP for pod %s/%s: %v", req.Namespace, req.PodName, err)
+		// 按照 CNI 规范，即使释放失败也返回成功，因为 DEL 操作应该是幂等的
+		return &cni.CNIResponse{Success: true}
+	}
+
+	logging.Infof("Successfully released IP for pod %s/%s (containerID: %s)",
+		req.Namespace, req.PodName, req.ContainerID)
+
 	return &cni.CNIResponse{Success: true}
 }
 

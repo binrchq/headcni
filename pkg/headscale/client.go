@@ -269,9 +269,9 @@ func NewClient(cfg *config.HeadscaleConfig) (*Client, error) {
 	// 解析超时配置
 	timeout := utils.ParseTimeout(cfg.Timeout)
 
-	// 解析重试次数
+	// 解析重试次数（0 或负数都回退到默认，避免配置缺省时静默禁用重试）
 	retries := cfg.Retries
-	if retries < 0 {
+	if retries <= 0 {
 		retries = 3 // 默认重试3次
 	}
 
@@ -388,8 +388,15 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 	}
 
 	if result != nil {
-		if err := json.NewDecoder(resp.Body).Decode(result); err != nil {
-			return fmt.Errorf("failed to decode response: %v", err)
+		// 先读出 body，空响应体（部分 2xx 接口如 AuthApprove/AuthReject 返回空）不应视为错误
+		bodyBytes, readErr := io.ReadAll(resp.Body)
+		if readErr != nil {
+			return fmt.Errorf("failed to read response body: %v", readErr)
+		}
+		if len(bytes.TrimSpace(bodyBytes)) > 0 {
+			if err := json.Unmarshal(bodyBytes, result); err != nil {
+				return fmt.Errorf("failed to decode response: %v", err)
+			}
 		}
 	}
 

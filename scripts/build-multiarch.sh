@@ -106,7 +106,7 @@ build_platform() {
     if docker buildx build \
         --platform "$platform" \
         --tag "$image_tag" \
-        --file .docker/Dockerfile.local \
+        --file Dockerfile \
         --progress=plain \
         --no-cache \
         --build-arg TARGETOS=$(echo "$platform" | cut -d'/' -f1) \

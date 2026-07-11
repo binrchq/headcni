@@ -9,7 +9,8 @@ ARG GOSUMDB=sum.golang.google.cn
 ARG VERSION=1.0.2
 
 # Install build dependencies
-RUN apk update || true && \
+RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories && \
+    apk update && \
     apk add --no-cache \
         git \
         make \
@@ -31,9 +32,9 @@ WORKDIR /app
 # Copy source code
 COPY . .
 
-# Tailscale is already included (tailscale-tune v1.100.0)
+# Tailscale is already included (tailscale-tune v1.98.4)
 RUN cd tailscale && \
-    echo "=== Tailscale version: v1.100.0 (fine-tuned)" && \
+    echo "=== Tailscale version: v1.98.4 (fine-tuned)" && \
     ls -la cmd/
 
 # Build main project binary (headcni-daemon)
@@ -44,7 +45,7 @@ RUN echo "=== Building headcni-daemon for $TARGETOS/$TARGETARCH ===" && \
 # Build CNI plugin (headcni) from headcni-plugin
 RUN echo "=== Building headcni CNI plugin ===" && \
     cd /tmp && \
-    git clone --depth 1 https://github.com/binrchq/headcni-plugin.git && \
+    HTTP_PROXY=${HTTP_PROXY} HTTPS_PROXY=${HTTPS_PROXY} git clone --depth 1 https://github.com/binrchq/headcni-plugin.git && \
     cd headcni-plugin && \
     GOOS=$TARGETOS GOARCH=$TARGETARCH CGO_ENABLED=0 go build -o /app/bin/headcni . && \
     echo "=== headcni CNI plugin built successfully ===" && \
@@ -53,7 +54,10 @@ RUN echo "=== Building headcni CNI plugin ===" && \
 # Build IPAM plugin (headcni-ipam) from containernetworking/plugins
 RUN echo "=== Building headcni-ipam plugin ===" && \
     cd /tmp && \
-    git clone --depth 1 --branch v1.3.0 https://github.com/containernetworking/plugins.git && \
+    git config --global http.sslVerify false && \
+    git config --global http.postBuffer 524288000 && \
+    git config --global http.version HTTP/1.1 && \
+    HTTP_PROXY=${HTTP_PROXY} HTTPS_PROXY=${HTTPS_PROXY} git clone --depth 1 --branch v1.3.0 https://github.com/containernetworking/plugins.git && \
     cd plugins/plugins/ipam/host-local && \
     GOOS=$TARGETOS GOARCH=$TARGETARCH CGO_ENABLED=0 go build -o /app/bin/headcni-ipam . && \
     echo "=== headcni-ipam plugin built successfully ===" && \
@@ -61,8 +65,8 @@ RUN echo "=== Building headcni-ipam plugin ===" && \
 
 # Build Tailscale binaries from fine-tuned version
 RUN cd tailscale && \
-    BRANCH_NAME="v1.100.0-fine-tuned" && \
-    COMMIT_HASH=$(git rev-parse HEAD 2>/dev/null || echo "v1.100.0") && \
+    BRANCH_NAME="v1.98.4-fine-tuned" && \
+    COMMIT_HASH=$(git rev-parse HEAD 2>/dev/null || echo "v1.98.4") && \
     echo "=== Building Tailscale for $TARGETOS/$TARGETARCH ===" && \
     echo "    Version: $BRANCH_NAME" && \
     echo "    Commit: $COMMIT_HASH" && \
@@ -81,12 +85,13 @@ RUN cd tailscale && \
 
 # Runtime Stage
 FROM alpine:3.20
-
 # Declare runtime arguments
 ARG TARGETPLATFORM=linux/amd64
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 ARG VERSION=1.0.2
+ARG HTTP_PROXY
+ARG HTTPS_PROXY
 
 # Add metadata labels
 LABEL maintainer="binrc <support@binrc.com>" \
@@ -100,7 +105,8 @@ LABEL maintainer="binrc <support@binrc.com>" \
       arch=$TARGETARCH
 
 # Install runtime dependencies
-RUN apk update || true && \
+RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories && \
+    apk update && \
     apk add --no-cache \
         iptables \
         iptables-legacy \
@@ -118,7 +124,7 @@ RUN apk update || true && \
     && rm -rf /var/cache/apk/*
 
 # Build and install iptables-wrapper
-RUN git clone https://github.com/kubernetes-sigs/iptables-wrappers.git /tmp/iptables-wrapper && \
+RUN HTTP_PROXY=${HTTP_PROXY} HTTPS_PROXY=${HTTPS_PROXY} git clone https://github.com/kubernetes-sigs/iptables-wrappers.git /tmp/iptables-wrapper && \
     cd /tmp/iptables-wrapper && \
     git checkout 5792812d9e5a5bb7f22d79d557bbfeece253343d && \
     make build && \

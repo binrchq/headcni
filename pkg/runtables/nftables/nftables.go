@@ -205,10 +205,12 @@ func (nftm *NFTablesManager) addMasqRules(ctx context.Context,
 	}
 	// This rule will not masquerade traffic marked
 	// by the kube-proxy to avoid double NAT bug on some kernel version
+	// 必须用掩码匹配 (mark & 0x4000) == 0x4000，与 iptables 侧的 0x4000/0x4000 语义一致；
+	// kube-proxy 的 mark 寄存器可能同时置了其它 bit，精确匹配 "meta mark 0x4000" 会漏判 → 双重 NAT。
 	tx.Add(&knftables.Rule{
 		Chain: postrtgChain,
 		Rule: knftables.Concat(
-			"meta mark", "0x4000", //TODO_TF: check the correct value when deploying kube-proxy
+			"meta mark", "and", "0x4000", "==", "0x4000",
 			"return",
 		),
 	})

@@ -1,6 +1,6 @@
 module binrc.com/headcni
 
-go 1.26
+go 1.26.3
 
 require (
 	binrc.com/pkg/yamlc v0.0.0-20251120031610-0a45d0ce3f74
@@ -21,7 +21,7 @@ require (
 	k8s.io/client-go v0.34.0
 	k8s.io/klog/v2 v2.130.1
 	sigs.k8s.io/knftables v0.0.18
-	tailscale.com v1.100.0
+	tailscale.com v1.98.4
 )
 
 require (

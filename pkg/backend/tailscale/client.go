@@ -1329,7 +1329,11 @@ func (c *SimpleClient) WhoIs(ctx context.Context, remoteAddr string) (interface{
 
 // Ping tests connectivity
 func (c *SimpleClient) Ping(ctx context.Context, target string) error {
-	_, err := c.localClient.Ping(ctx, netip.MustParseAddr(target), tailcfg.PingDisco)
+	addr, err := netip.ParseAddr(target)
+	if err != nil {
+		return fmt.Errorf("invalid ping target %q: %w", target, err)
+	}
+	_, err = c.localClient.Ping(ctx, addr, tailcfg.PingDisco)
 	return err
 }
 

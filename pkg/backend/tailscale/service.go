@@ -27,6 +27,7 @@ type ServiceManager struct {
 // Service 表示一个 Tailscale 服务实例
 type Service struct {
 	Name       string
+	mapKey     string // ServiceManager.services 中的注册键（等于 StartService 的 name 参数）
 	ConfigDir  string
 	SocketPath string
 	StateFile  string
@@ -179,6 +180,7 @@ func (sm *ServiceManager) StartService(ctx context.Context, name string, options
 
 	service := &Service{
 		Name:      options.Interface,
+		mapKey:    name,
 		ConfigDir: configDir,
 		StateFile: options.StateFile,
 		AuthKey:   options.AuthKey,
@@ -434,6 +436,12 @@ func (s *Service) startTailscaledProcess() error {
 	s.SystemTailscaledPID = cmd.Process.Pid
 	s.SystemTailscaledCmd = cmd
 
+	// 收割子进程，避免僵尸（Pod 内无 init 回收），并感知进程退出
+	exited := make(chan error, 1)
+	go func() {
+		exited <- cmd.Wait()
+	}()
+
 	// 写入PID文件
 	if err := os.WriteFile(pidFile, []byte(fmt.Sprintf("%d", cmd.Process.Pid)), 0644); err != nil {
 		if s.Options.Logf != nil {
@@ -458,17 +466,17 @@ func (s *Service) startTailscaledProcess() error {
 			}
 			return nil
 		}
-		time.Sleep(checkInterval)
-		elapsed += checkInterval
 
-		// 检查进程是否还在运行
-		if cmd.Process == nil {
-			// 进程已退出，检查输出
+		// 检查进程是否已退出（cmd.Wait 返回）——比轮询 cmd.Process 可靠
+		select {
+		case waitErr := <-exited:
 			if s.Options.Logf != nil {
-				s.Options.Logf("tailscaled process exited. stdout: %s, stderr: %s", stdout.String(), stderr.String())
+				s.Options.Logf("tailscaled process exited (%v). stdout: %s, stderr: %s", waitErr, stdout.String(), stderr.String())
 			}
-			return fmt.Errorf("tailscaled process failed to start")
+			return fmt.Errorf("tailscaled process failed to start: %v", waitErr)
+		case <-time.After(checkInterval):
 		}
+		elapsed += checkInterval
 
 		// 每5秒输出一次调试信息
 		if elapsed%(5*time.Second) == 0 && s.Options.Logf != nil {
@@ -476,12 +484,15 @@ func (s *Service) startTailscaledProcess() error {
 		}
 	}
 
-	// 超时，检查进程状态
-	if cmd.Process != nil {
-		if s.Options.Logf != nil {
-			s.Options.Logf("tailscaled process still running but socket not created. stdout: %s, stderr: %s", stdout.String(), stderr.String())
-		}
+	// 超时：socket 未创建，kill 掉进程避免泄漏，并等待收割
+	if s.Options.Logf != nil {
+		s.Options.Logf("timeout waiting for socket, killing tailscaled PID %d. stdout: %s, stderr: %s", cmd.Process.Pid, stdout.String(), stderr.String())
 	}
+	_ = cmd.Process.Kill()
+	<-exited
+	s.SystemTailscaledPID = 0
+	s.SystemTailscaledCmd = nil
+	_ = os.Remove(pidFile)
 
 	return fmt.Errorf("timeout waiting for tailscaled socket: %s", s.SocketPath)
 }
@@ -836,7 +847,7 @@ func (sm *ServiceManager) stopService(ctx context.Context, service *Service) err
 	}
 
 	sm.cleanupService(service)
-	delete(sm.services, service.Name)
+	delete(sm.services, service.mapKey)
 
 	return nil
 }
