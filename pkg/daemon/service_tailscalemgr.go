@@ -1211,7 +1211,44 @@ func isSameNetwork(ip1, ip2 net.IP) bool {
 	return false
 }
 
+// removeLegacyCatchAllRule 删除旧版 fork 遗留的 catch-all 规则。
+//
+// 旧 fork 的 baseIPRules 里有一条 `Priority: 70`（配 ipPolicyPrefBase=3200 即
+// pref 3270）的 `from all lookup 53` 规则，正是把宿主↔宿主 / 宿主→公网流量
+// 劫持进 headcni 隧道、导致宿主实例退到 DERP 的根因。
+//
+// 新版 fork 已删除它，但 tailscaled 的 delIPRules 只按自己认识的 pref 删除
+// （3210/3230/3250），不会碰 3270，所以升级后它会**残留**，表现为
+// “补丁改了但现网毫无变化”。必须在 daemon 侧主动清理。
+//
+// 识别条件：pref 在 3200-3299、table==53、且无 src/dst。新版该区间的三条
+// bypass 规则分別指向 main(254)/default(253)/unreachable，均不会误中。
+func (tsm *TailscaleService) removeLegacyCatchAllRule() {
+	rules, err := netlink.RuleList(netlink.FAMILY_V4)
+	if err != nil {
+		logging.Warnf("Failed to list ip rules for legacy cleanup: %v", err)
+		return
+	}
+	for _, r := range rules {
+		if r.Priority < 3200 || r.Priority > 3299 {
+			continue
+		}
+		if r.Table != 53 || r.Dst != nil || r.Src != nil {
+			continue
+		}
+		rc := r
+		if err := netlink.RuleDel(&rc); err != nil {
+			logging.Warnf("Failed to delete legacy catch-all ip rule (pref %d, lookup 53): %v", r.Priority, err)
+		} else {
+			logging.Infof("Removed legacy headcni catch-all ip rule: pref %d, from all lookup 53", r.Priority)
+		}
+	}
+}
+
 func (tsm *TailscaleService) addIPRuleInHost() error {
+	// 升级兼容：清掉旧 fork 留下的 catch-all（pref 3270 → lookup 53）。
+	tsm.removeLegacyCatchAllRule()
+
 	//ip rule add from <tailscale_ip> lookup 53 priority 153
 	//ip rule add to <pod_local_cidr> table main priority 152
 	tailscaleIP, err := tsm.preparer.GetTailscaleClient().GetIP(context.Background())
