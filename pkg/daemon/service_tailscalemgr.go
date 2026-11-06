@@ -1346,11 +1346,27 @@ const (
 func (tsm *TailscaleService) desiredRemotePodCIDRs(localPodCIDR string) []netip.Prefix {
 	set := make(map[netip.Prefix]struct{}, 16)
 
+	// 只收落在 Pod 基础网段（config.network.podCIDR.base，即 POD_CIDR）内的路由。
+	// 宿主 subnet router 宣告的业务网段（例如 10.3.0.0/24、10.90.0.0/24）
+	// 不属于 Pod 流量，不应由 headcni 的隧道承载，直接过滤掉。
+	var podBase netip.Prefix
+	if base := tsm.preparer.GetConfig().Network.PodCIDR.Base; base != "" {
+		if b, err := netip.ParsePrefix(base); err == nil {
+			podBase = b.Masked()
+		}
+	}
+	if !podBase.IsValid() {
+		logging.Warnf("Pod CIDR base is unset; remote pod routes will not be filtered to the pod range")
+	}
+
 	add := func(p netip.Prefix) {
 		if !p.IsValid() || p.Bits() == 0 {
 			return
 		}
 		p = p.Masked()
+		if podBase.IsValid() && (p.Bits() < podBase.Bits() || !podBase.Contains(p.Addr())) {
+			return
+		}
 		set[p] = struct{}{}
 	}
 
