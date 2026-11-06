@@ -1413,18 +1413,17 @@ func (tsm *TailscaleService) desiredRemotePodCIDRs(localPodCIDR string) []netip.
 	return out
 }
 
-// reconcileRemotePodRules 幂等维护 "to <remotePodCIDR> lookup 53 pref 3156.." 规则。
-// 在 30s 周期里反复调用：多余规则删除、缺失规则补齐、优先级漂移纠正。
+// reconcileRemotePodRules 幂等维护 "to <remotePodCIDR> lookup 53 pref 3156..3199"。
+//
+// 在 30s 周期里反复调用（新增节点 → 新增规则，节点下线 → 删除规则）。
+// 优先级采用“稳定分配”：已在区间内的网段保持原有 pref 不变，新网段只占用
+// 最小空闲槽位。这样新增一个排在中间的网段时，不会把所有后续规则重排一遍。
 func (tsm *TailscaleService) reconcileRemotePodRules(localPodCIDR string) error {
 	want := tsm.desiredRemotePodCIDRs(localPodCIDR)
 
-	wantPref := make(map[string]int, len(want))
-	for i, p := range want {
-		if remotePodRulePrefBase+i > remotePodRulePrefMax {
-			return fmt.Errorf("too many remote pod CIDRs (%d), exceeds %d-%d priority window",
-				len(want), remotePodRulePrefBase, remotePodRulePrefMax)
-		}
-		wantPref[p.String()] = remotePodRulePrefBase + i
+	wantSet := make(map[string]struct{}, len(want))
+	for _, p := range want {
+		wantSet[p.String()] = struct{}{}
 	}
 
 	rules, err := netlink.RuleList(netlink.FAMILY_V4)
@@ -1432,9 +1431,9 @@ func (tsm *TailscaleService) reconcileRemotePodRules(localPodCIDR string) error 
 		return fmt.Errorf("failed to list ip rules: %w", err)
 	}
 
-	// 该区间内的规则只可能由本函数创建（3151-3155 与 fork 的 62xx 均已避开）。
+	// 该区间内的规则只可能由本函数创建（3151-3155 / 31xx bypass 均已避开）。
 	existing := make(map[string]netlink.Rule, len(rules))
-	byPref := make(map[int]netlink.Rule, len(rules))
+	usedPref := make(map[int]string, len(rules))
 	for _, r := range rules {
 		if r.Priority < remotePodRulePrefBase || r.Priority > remotePodRulePrefMax {
 			continue
@@ -1442,46 +1441,53 @@ func (tsm *TailscaleService) reconcileRemotePodRules(localPodCIDR string) error 
 		if r.Table != remotePodRuleTable || r.Dst == nil || r.Src != nil {
 			continue
 		}
-		key, err := netip.ParsePrefix(r.Dst.String())
+		p, err := netip.ParsePrefix(r.Dst.String())
 		if err != nil {
 			continue
 		}
-		existing[key.Masked().String()] = r
-		byPref[r.Priority] = r
+		key := p.Masked().String()
+		existing[key] = r
+		usedPref[r.Priority] = key
 	}
 
-	// 1) 删除已不需要的网段
+	// 1) 删除已不需要的网段（节点下线 / 路由撤回），并释放优先级槽位
+	removed := 0
 	for key, r := range existing {
-		if _, ok := wantPref[key]; ok {
+		if _, ok := wantSet[key]; ok {
 			continue
 		}
 		rc := r
 		if err := netlink.RuleDel(&rc); err != nil {
 			logging.Warnf("Failed to delete stale remote pod rule %s pref %d: %v", key, r.Priority, err)
+			continue
 		}
+		logging.Infof("Removed stale remote pod rule: to %s lookup %d priority %d", key, remotePodRuleTable, r.Priority)
+		delete(usedPref, r.Priority)
+		delete(existing, key)
+		removed++
 	}
 
-	// 2) 补齐 / 纠正
+	// 2) 为新网段分配最小空闲优先级并下发；已存在的不动
+	nextFreePref := func() int {
+		for p := remotePodRulePrefBase; p <= remotePodRulePrefMax; p++ {
+			if _, ok := usedPref[p]; !ok {
+				return p
+			}
+		}
+		return -1
+	}
+
 	added := 0
 	for _, p := range want {
 		key := p.String()
-		pref := wantPref[key]
-
-		if r, ok := existing[key]; ok && r.Priority == pref {
-			continue // 已存在且优先级正确
+		if _, ok := existing[key]; ok {
+			continue // 已存在，保持原优先级
 		}
-
-		// 清掉同网段的旧规则（优先级漂移）
-		if r, ok := existing[key]; ok {
-			rc := r
-			_ = netlink.RuleDel(&rc)
-		}
-		// 清掉占用目标优先级的其它规则（集合变化时会撞）
-		if r, ok := byPref[pref]; ok {
-			if k, err := netip.ParsePrefix(r.Dst.String()); err != nil || k.Masked().String() != key {
-				rc := r
-				_ = netlink.RuleDel(&rc)
-			}
+		pref := nextFreePref()
+		if pref < 0 {
+			logging.Warnf("Remote pod rule priority window %d-%d exhausted, skipping %s",
+				remotePodRulePrefBase, remotePodRulePrefMax, key)
+			break
 		}
 
 		nr := netlink.NewRule()
@@ -1496,11 +1502,13 @@ func (tsm *TailscaleService) reconcileRemotePodRules(localPodCIDR string) error 
 			continue
 		}
 		logging.Infof("Added remote pod rule: to %s lookup %d priority %d", key, remotePodRuleTable, pref)
+		usedPref[pref] = key
+		existing[key] = *nr
 		added++
 	}
 
-	if added > 0 {
-		logging.Infof("Reconciled remote pod CIDR rules: %d total, %d added", len(want), added)
+	if added > 0 || removed > 0 {
+		logging.Infof("Reconciled remote pod CIDR rules: %d desired, %d added, %d removed", len(want), added, removed)
 	}
 	return nil
 }
