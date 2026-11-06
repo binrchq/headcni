@@ -1308,7 +1308,14 @@ func (tsm *TailscaleService) addIPRuleInHost() error {
 	}
 
 	if err := tsm.manageRule(rules, netip.Addr{}, podLocalCIDRNet, 254, 3151, "to"); err != nil {
-		logging.Warnf("Failed to add pod CIDR rule: %v", err)
+		// 重要：3151（本机 Pod → main）是 3156 基址规则的安全前提。
+		// 基址规则把整个 POD_CIDR 拉向 table 53，只有靠 3151 更小的 pref
+		// 才能把本机 Pod 拦回 main 表。如果 3151 没装上，下一条基址规则
+		// 会把本机 Pod 流量卷进 table 53（53 无本机网段 → 落到 5270 →
+		// 宿主 table 52 的 tailscale0），造成本机 Pod 异常。
+		// 因此这里必须直接返回，宁可本次不下发基址规则。
+		logging.Warnf("Failed to add pod CIDR rule (pref 3151): %v; skipping pod base rule this round to protect local pods", err)
+		return nil
 	}
 
 	// 3156+：远端 Pod 网段 → headcni 自己的路由表（fork 中已由 52 改为 53）。
@@ -1545,9 +1552,40 @@ func (tsm *TailscaleService) syncRemotePodRules(localPodCIDR string) error {
 		return tsm.reconcileRemotePodRules(localPodCIDR)
 	}
 
+	// 安全闸：基址规则会把整个 POD_CIDR 指向 table 53。只有当本机 PodCIDR
+	// 确实落在该基址内、且本机例外规则（to <localPodCIDR> lookup main）
+	// 确实存在时，才能保证本机 Pod 不被卷入。任一条件不满足，就退回
+	// 逐网段枚举（它天然排除本机网段，不会误伤）。
+	localPrefix, err := netip.ParsePrefix(localPodCIDR)
+	if err != nil {
+		logging.Warnf("Local pod CIDR %q unparsable; falling back to per-node pod CIDR enumeration", localPodCIDR)
+		return tsm.reconcileRemotePodRules(localPodCIDR)
+	}
+	localPrefix = localPrefix.Masked()
+	if localPrefix.Bits() < base.Bits() || !base.Contains(localPrefix.Addr()) {
+		logging.Warnf("Local pod CIDR %s is not inside POD_CIDR %s; falling back to per-node enumeration", localPrefix, base)
+		return tsm.reconcileRemotePodRules(localPodCIDR)
+	}
+
 	rules, err := netlink.RuleList(netlink.FAMILY_V4)
 	if err != nil {
 		return fmt.Errorf("failed to list ip rules: %w", err)
+	}
+
+	// 本机例外规则必须存在，否则不下发基址规则。
+	localExempt := false
+	for _, r := range rules {
+		if r.Priority != 3151 || r.Table != 254 || r.Dst == nil || r.Src != nil {
+			continue
+		}
+		if p, err := netip.ParsePrefix(r.Dst.String()); err == nil && p.Masked() == localPrefix {
+			localExempt = true
+			break
+		}
+	}
+	if !localExempt {
+		logging.Warnf("Local pod exception rule (to %s lookup main pref 3151) is missing; skipping pod base rule to protect local pods", localPrefix)
+		return nil
 	}
 
 	// 删除区间内与目标不符的规则：既包括上一版逐网段实现留下的残留，
