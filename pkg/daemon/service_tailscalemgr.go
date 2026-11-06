@@ -1318,8 +1318,8 @@ func (tsm *TailscaleService) addIPRuleInHost() error {
 	// 52xx 之前，会把宿主↔宿主 / 宿主→公网的流量一起劫持，导致宿主实例的 UDP
 	// socket 长期空闲、NAT 映射老化，最终退到 DERP。因此那两条已在 fork 中删除，
 	// 改由这里按目的网段精确下发。
-	if err := tsm.reconcileRemotePodRules(podLocalCIDR); err != nil {
-		logging.Warnf("Failed to reconcile remote pod CIDR rules: %v", err)
+	if err := tsm.syncRemotePodRules(podLocalCIDR); err != nil {
+		logging.Warnf("Failed to sync remote pod routing rules: %v", err)
 	}
 
 	return nil
@@ -1349,13 +1349,8 @@ func (tsm *TailscaleService) desiredRemotePodCIDRs(localPodCIDR string) []netip.
 	// 只收落在 Pod 基础网段（config.network.podCIDR.base，即 POD_CIDR）内的路由。
 	// 宿主 subnet router 宣告的业务网段（例如 10.3.0.0/24、10.90.0.0/24）
 	// 不属于 Pod 流量，不应由 headcni 的隧道承载，直接过滤掉。
-	var podBase netip.Prefix
-	if base := tsm.preparer.GetConfig().Network.PodCIDR.Base; base != "" {
-		if b, err := netip.ParsePrefix(base); err == nil {
-			podBase = b.Masked()
-		}
-	}
-	if !podBase.IsValid() {
+	podBase, ok := tsm.podBasePrefix()
+	if !ok {
 		logging.Warnf("Pod CIDR base is unset; remote pod routes will not be filtered to the pod range")
 	}
 
@@ -1510,6 +1505,93 @@ func (tsm *TailscaleService) reconcileRemotePodRules(localPodCIDR string) error 
 	if added > 0 || removed > 0 {
 		logging.Infof("Reconciled remote pod CIDR rules: %d desired, %d added, %d removed", len(want), added, removed)
 	}
+	return nil
+}
+
+// podBasePrefix 返回 config.network.podCIDR.base（POD_CIDR）对应的前缀。
+func (tsm *TailscaleService) podBasePrefix() (netip.Prefix, bool) {
+	base := tsm.preparer.GetConfig().Network.PodCIDR.Base
+	if base == "" {
+		return netip.Prefix{}, false
+	}
+	p, err := netip.ParsePrefix(base)
+	if err != nil {
+		return netip.Prefix{}, false
+	}
+	return p.Masked(), true
+}
+
+// syncRemotePodRules 维护“远端 Pod 网段 → headcni 的 table 53”的路由规则。
+//
+// 默认只下发一条基址规则：
+//
+//	pref 3156: to <POD_CIDR> lookup 53
+//
+// 为什么不逐网段下发：
+//   - ip rule 只能匹配单个 prefix，N 个节点就需要 N-1 条，而优先级窗口有限；
+//   - 每加/删节点都要变更规则，产生无意义的 churn；
+//   - 所有 Pod 网段本来都在 POD_CIDR 内，一条基址规则语义等价；
+//   - 本机 Pod 由 pref 3151（更小，先命中）的 "to <localPodCIDR> lookup main" 兜住；
+//   - 落在 /16 之外的非 Pod 网段（如 10.3.0.0/24）自然落回宿主自己的 table 52。
+//
+// 未分配的 Pod IP 在 table 53 查不到路由时，内核会继续落到 5270，
+// 与逐条实现的行为一致，不会黑洞。
+//
+// 仅当 POD_CIDR 缺失或非法时，才退回逐网段枚举（reconcileRemotePodRules）。
+func (tsm *TailscaleService) syncRemotePodRules(localPodCIDR string) error {
+	base, ok := tsm.podBasePrefix()
+	if !ok {
+		logging.Warnf("Pod CIDR base unset or invalid; falling back to per-node pod CIDR enumeration")
+		return tsm.reconcileRemotePodRules(localPodCIDR)
+	}
+
+	rules, err := netlink.RuleList(netlink.FAMILY_V4)
+	if err != nil {
+		return fmt.Errorf("failed to list ip rules: %w", err)
+	}
+
+	// 删除区间内与目标不符的规则：既包括上一版逐网段实现留下的残留，
+	// 也包括 POD_CIDR 变更后失效的旧基址规则。
+	found := false
+	for _, r := range rules {
+		if r.Priority < remotePodRulePrefBase || r.Priority > remotePodRulePrefMax {
+			continue
+		}
+		if r.Table != remotePodRuleTable || r.Dst == nil || r.Src != nil {
+			continue
+		}
+		p, err := netip.ParsePrefix(r.Dst.String())
+		if err != nil {
+			continue
+		}
+		if r.Priority == remotePodRulePrefBase && p.Masked() == base {
+			found = true
+			continue
+		}
+		rc := r
+		if err := netlink.RuleDel(&rc); err != nil {
+			logging.Warnf("Failed to delete superseded remote pod rule to %s pref %d: %v", p.Masked(), r.Priority, err)
+		} else {
+			logging.Infof("Removed superseded remote pod rule: to %s lookup %d priority %d", p.Masked(), remotePodRuleTable, r.Priority)
+		}
+	}
+
+	if found {
+		return nil
+	}
+
+	nr := netlink.NewRule()
+	nr.Priority = remotePodRulePrefBase
+	nr.Table = remotePodRuleTable
+	nr.Dst = &net.IPNet{
+		IP:   net.IP(base.Addr().AsSlice()),
+		Mask: net.CIDRMask(base.Bits(), base.Addr().BitLen()),
+	}
+	if err := netlink.RuleAdd(nr); err != nil {
+		return fmt.Errorf("failed to add pod base rule to %s lookup %d pref %d: %w",
+			base, remotePodRuleTable, remotePodRulePrefBase, err)
+	}
+	logging.Infof("Added pod base rule: to %s lookup %d priority %d", base, remotePodRuleTable, remotePodRulePrefBase)
 	return nil
 }
 
