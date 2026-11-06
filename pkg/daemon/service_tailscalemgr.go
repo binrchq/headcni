@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,11 +71,12 @@ type TailscaleService struct {
 	healthCheckInterval time.Duration
 
 	// 控制
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	mu        sync.Mutex // 保护 isRunning
-	isRunning bool
+	ctx         context.Context
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
+	monitorOnce sync.Once  // 保证周期协程只启动一次（setupAndManageRoutes 会被健康检查重试反复调用）
+	mu          sync.Mutex // 保护 isRunning
+	isRunning   bool
 }
 
 // NewTailscaleService 创建新的 Tailscale 服务
@@ -1185,7 +1187,15 @@ func (tsm *TailscaleService) setupAndManageRoutes(node *coreV1.Node) error {
 	}
 
 	// 启动规则监控和维护
-	go tsm.monitorAndMaintainRules()
+	// 幂等：setupAndManageRoutes 会被 daemonModeHealthCheck 的重试路径反复调用，
+	// 若每次都起一个 30s 周期协程，会造成协程与内存无限增长（曾经导致 1Gi cgroup OOM）。
+	tsm.monitorOnce.Do(func() {
+		tsm.wg.Add(1)
+		go func() {
+			defer tsm.wg.Done()
+			tsm.monitorAndMaintainRules()
+		}()
+	})
 
 	logging.Infof("Route setup completed")
 	return nil
@@ -1264,6 +1274,181 @@ func (tsm *TailscaleService) addIPRuleInHost() error {
 		logging.Warnf("Failed to add pod CIDR rule: %v", err)
 	}
 
+	// 3156+：远端 Pod 网段 → headcni 自己的路由表（fork 中已由 52 改为 53）。
+	//
+	// 旧方案完全依赖 fork 里 baseIPRules 的 catch-all（"from all lookup 53"）
+	// 把 Pod 流量导入 table 53；但那条 catch-all 的优先级排在宿主 tailscaled 的
+	// 52xx 之前，会把宿主↔宿主 / 宿主→公网的流量一起劫持，导致宿主实例的 UDP
+	// socket 长期空闲、NAT 映射老化，最终退到 DERP。因此那两条已在 fork 中删除，
+	// 改由这里按目的网段精确下发。
+	if err := tsm.reconcileRemotePodRules(podLocalCIDR); err != nil {
+		logging.Warnf("Failed to reconcile remote pod CIDR rules: %v", err)
+	}
+
+	return nil
+}
+
+const (
+	// remotePodRulePrefBase/Max 界定"远端 Pod 网段"规则的优先级区间。
+	// 必须 > 3151（否则会抢掉本机 Pod 的 lookup main），且远低于宿主
+	// tailscaled 的 5210-5270。
+	remotePodRulePrefBase = 3156
+	remotePodRulePrefMax  = 3199
+	// headcni 的 tailscaled fork 把路由表从 52 改成了 53。
+	remotePodRuleTable = 53
+)
+
+// desiredRemotePodCIDRs 计算"应当经 headcni 隧道转发"的远端网段集合。
+//
+// 来源两处，合并去重：
+//  1. K8s 各节点 PodCIDR（排除本节点）——覆盖集群主网段
+//  2. tailscaled 已接受的 peer PrimaryRoutes——覆盖额外宣告的网段
+//     （例如 10.3.0.0/24、10.90.0.0/24 这类 subnet router 路由）
+//
+// 绝不含本机 PodCIDR，也绝不接受 0.0.0.0/0（那是 exit-node 的语义，不属于这里）。
+func (tsm *TailscaleService) desiredRemotePodCIDRs(localPodCIDR string) []netip.Prefix {
+	set := make(map[netip.Prefix]struct{}, 16)
+
+	add := func(p netip.Prefix) {
+		if !p.IsValid() || p.Bits() == 0 {
+			return
+		}
+		p = p.Masked()
+		set[p] = struct{}{}
+	}
+
+	if cidrs, err := tsm.preparer.GetK8sClient().Nodes().GetAllPodCIDRs(); err != nil {
+		logging.Warnf("Failed to list node pod CIDRs: %v", err)
+	} else {
+		for _, c := range cidrs {
+			if c == "" || c == localPodCIDR {
+				continue
+			}
+			if p, err := netip.ParsePrefix(c); err == nil {
+				add(p)
+			}
+		}
+	}
+
+	if status, err := tsm.preparer.GetTailscaleClient().GetStatus(context.Background()); err == nil && status != nil {
+		for _, peer := range status.Peer {
+			if peer == nil || peer.PrimaryRoutes == nil {
+				continue
+			}
+			for i := 0; i < peer.PrimaryRoutes.Len(); i++ {
+				add(peer.PrimaryRoutes.At(i))
+			}
+		}
+	} else if err != nil {
+		logging.Warnf("Failed to get tailscale status for remote routes: %v", err)
+	}
+
+	// 本机 Pod 网段必须显式排除：否则会覆盖 3151 的直连语义，
+	// 把本机 Pod 流量绕进隧道。
+	if localPodCIDR != "" {
+		if lp, err := netip.ParsePrefix(localPodCIDR); err == nil {
+			delete(set, lp.Masked())
+		}
+	}
+
+	out := make([]netip.Prefix, 0, len(set))
+	for p := range set {
+		out = append(out, p)
+	}
+	// 稳定排序，保证同一集合每次分配到的优先级一致，避免无意义的增删。
+	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	return out
+}
+
+// reconcileRemotePodRules 幂等维护 "to <remotePodCIDR> lookup 53 pref 3156.." 规则。
+// 在 30s 周期里反复调用：多余规则删除、缺失规则补齐、优先级漂移纠正。
+func (tsm *TailscaleService) reconcileRemotePodRules(localPodCIDR string) error {
+	want := tsm.desiredRemotePodCIDRs(localPodCIDR)
+
+	wantPref := make(map[string]int, len(want))
+	for i, p := range want {
+		if remotePodRulePrefBase+i > remotePodRulePrefMax {
+			return fmt.Errorf("too many remote pod CIDRs (%d), exceeds %d-%d priority window",
+				len(want), remotePodRulePrefBase, remotePodRulePrefMax)
+		}
+		wantPref[p.String()] = remotePodRulePrefBase + i
+	}
+
+	rules, err := netlink.RuleList(netlink.FAMILY_V4)
+	if err != nil {
+		return fmt.Errorf("failed to list ip rules: %w", err)
+	}
+
+	// 该区间内的规则只可能由本函数创建（3151-3155 与 fork 的 62xx 均已避开）。
+	existing := make(map[string]netlink.Rule, len(rules))
+	byPref := make(map[int]netlink.Rule, len(rules))
+	for _, r := range rules {
+		if r.Priority < remotePodRulePrefBase || r.Priority > remotePodRulePrefMax {
+			continue
+		}
+		if r.Table != remotePodRuleTable || r.Dst == nil || r.Src != nil {
+			continue
+		}
+		key, err := netip.ParsePrefix(r.Dst.String())
+		if err != nil {
+			continue
+		}
+		existing[key.Masked().String()] = r
+		byPref[r.Priority] = r
+	}
+
+	// 1) 删除已不需要的网段
+	for key, r := range existing {
+		if _, ok := wantPref[key]; ok {
+			continue
+		}
+		rc := r
+		if err := netlink.RuleDel(&rc); err != nil {
+			logging.Warnf("Failed to delete stale remote pod rule %s pref %d: %v", key, r.Priority, err)
+		}
+	}
+
+	// 2) 补齐 / 纠正
+	added := 0
+	for _, p := range want {
+		key := p.String()
+		pref := wantPref[key]
+
+		if r, ok := existing[key]; ok && r.Priority == pref {
+			continue // 已存在且优先级正确
+		}
+
+		// 清掉同网段的旧规则（优先级漂移）
+		if r, ok := existing[key]; ok {
+			rc := r
+			_ = netlink.RuleDel(&rc)
+		}
+		// 清掉占用目标优先级的其它规则（集合变化时会撞）
+		if r, ok := byPref[pref]; ok {
+			if k, err := netip.ParsePrefix(r.Dst.String()); err != nil || k.Masked().String() != key {
+				rc := r
+				_ = netlink.RuleDel(&rc)
+			}
+		}
+
+		nr := netlink.NewRule()
+		nr.Priority = pref
+		nr.Table = remotePodRuleTable
+		nr.Dst = &net.IPNet{
+			IP:   net.IP(p.Addr().AsSlice()),
+			Mask: net.CIDRMask(p.Bits(), p.Addr().BitLen()),
+		}
+		if err := netlink.RuleAdd(nr); err != nil {
+			logging.Warnf("Failed to add remote pod rule to %s lookup %d pref %d: %v", key, remotePodRuleTable, pref, err)
+			continue
+		}
+		logging.Infof("Added remote pod rule: to %s lookup %d priority %d", key, remotePodRuleTable, pref)
+		added++
+	}
+
+	if added > 0 {
+		logging.Infof("Reconciled remote pod CIDR rules: %d total, %d added", len(want), added)
+	}
 	return nil
 }
 
@@ -1412,6 +1597,21 @@ func (tsm *TailscaleService) cleanupIPRules() error {
 		}
 	}
 
+	// 清理远端 Pod 网段规则（3156-3199 区间专属于 reconcileRemotePodRules）。
+	for _, rule := range rules {
+		if rule.Priority < remotePodRulePrefBase || rule.Priority > remotePodRulePrefMax {
+			continue
+		}
+		if rule.Table != remotePodRuleTable {
+			continue
+		}
+		if err := netlink.RuleDel(&rule); err != nil {
+			logging.Warnf("Failed to delete remote pod rule with priority %d: %v", rule.Priority, err)
+		} else {
+			logging.Infof("Successfully deleted remote pod rule with priority %d (%v)", rule.Priority, rule.Dst)
+		}
+	}
+
 	logging.Infof("IP rules cleanup completed")
 	return nil
 }
@@ -1425,6 +1625,20 @@ func (tsm *TailscaleService) getRuleDescription(srcIP netip.Addr, dstNet *net.IP
 		return dstNet.String()
 	}
 	return ""
+}
+
+// WaitBackground 等待后台周期协程退出（供停机流程调用，避免进程残留后被 SIGKILL）
+func (tsm *TailscaleService) WaitBackground(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		tsm.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		logging.Warnf("Timed out waiting for tailscale background goroutines to exit")
+	}
 }
 
 // monitorAndMaintainRules 持续监控和维护 IP 规则
