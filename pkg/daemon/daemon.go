@@ -70,7 +70,33 @@ func (d *Daemon) StartWithContext(ctx context.Context) error {
 
 	// 优雅关闭服务
 	logging.Infof("Received signal: %s, starting graceful shutdown...", sig.String())
+
+	// 关键：先取消上下文，通知所有后台协程（healthCheckLoop / monitorAndMaintainRules 等）退出。
+	// 之前这里只调了 StopAll()，从未调用 d.cancel()，导致只监听 ctx.Done() 的协程常驻，
+	// 进程在 terminationGracePeriodSeconds(120s) 后被 SIGKILL，表现为 exit 137。
+	if d.cancel != nil {
+		d.cancel()
+	}
+
 	d.serviceManager.StopAll()
+
+	// 等待本进程注册的后台协程退出（带超时，避免个别协程卡住整个停机流程）
+	waitDone := make(chan struct{})
+	go func() {
+		d.wg.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+	case <-time.After(10 * time.Second):
+		logging.Warnf("Timed out waiting for background goroutines to exit, continuing shutdown")
+	}
+
+	// 再等服务层注册的后台协程（如 TailscaleService 的 30s 路由维护）
+	if d.serviceManager != nil {
+		d.serviceManager.WaitAll(10 * time.Second)
+	}
+
 	logging.Infof("HeadCNI daemon stopped")
 
 	return nil

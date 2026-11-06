@@ -20,6 +20,7 @@ type HeadscaleHealthService struct {
 	preparer *Preparer
 	running  bool
 	mu       sync.RWMutex
+	cancel   context.CancelFunc // 用于真正停掉 healthCheckLoop，仅靠 running 标志位循环不读
 
 	// 健康检查统计信息
 	totalChecks         int64
@@ -46,6 +47,11 @@ func (s *HeadscaleHealthService) Start(ctx context.Context) error {
 	}
 
 	s.running = true
+
+	// 保存派生 ctx，供 Stop() 真正取消；healthCheckLoop 只监听 ctx.Done()，
+	// 不读 running 字段，之前 Stop() 仅置标志位导致协程常驻、进程无法退出。
+	ctx, cancel := context.WithCancel(ctx)
+	s.cancel = cancel
 
 	// 启动健康检查协程
 	go s.healthCheckLoop(ctx)
@@ -371,6 +377,12 @@ func (s *HeadscaleHealthService) Stop(ctx context.Context) error {
 	}
 
 	s.running = false
+
+	// 真正取消循环上下文（只置 running=false 不会被 healthCheckLoop 观察到）
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
 
 	// 更新健康状态
 	healthMgr := GetGlobalHealthManager()

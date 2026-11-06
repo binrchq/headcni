@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"binrc.com/headcni/pkg/logging"
 )
@@ -15,6 +16,12 @@ type Service interface {
 	Reload(ctx context.Context) error
 	Stop(ctx context.Context) error
 	IsRunning() bool
+}
+
+// BackgroundWaiter 可选接口：服务若持有后台协程，可实现该接口以便停机时等待其退出
+// （防止 Stop() 仅置标志位、进程却因协程常驻而无法退出）
+type BackgroundWaiter interface {
+	WaitBackground(timeout time.Duration)
 }
 
 // ServiceManager 管理多个服务
@@ -91,4 +98,28 @@ func (sm *ServiceManager) StopAll() error {
 		return fmt.Errorf("errors stopping services: %v", errs)
 	}
 	return nil
+}
+
+// WaitAll 等待所有实现了 BackgroundWaiter 的服务退出其后台协程，总时长不超过 timeout。
+func (sm *ServiceManager) WaitAll(timeout time.Duration) {
+	sm.mu.RLock()
+	svcs := make([]Service, 0, len(sm.services))
+	for _, svc := range sm.services {
+		svcs = append(svcs, svc)
+	}
+	sm.mu.RUnlock()
+
+	deadline := time.Now().Add(timeout)
+	for _, svc := range svcs {
+		w, ok := svc.(BackgroundWaiter)
+		if !ok {
+			continue
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			logging.Warnf("Timed out waiting for service %s background goroutines", svc.Name())
+			return
+		}
+		w.WaitBackground(remaining)
+	}
 }
