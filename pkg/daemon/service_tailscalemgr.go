@@ -1338,6 +1338,8 @@ const (
 	// tailscaled 的 5210-5270。
 	remotePodRulePrefBase = 3156
 	remotePodRulePrefMax  = 3199
+	// podSourceRulePref: "from <POD_CIDR> lookup 53"，回程路径必需，见 syncRemotePodRules。
+	podSourceRulePref = 3160
 	// headcni 的 tailscaled fork 把路由表从 52 改成了 53。
 	remotePodRuleTable = 53
 )
@@ -1614,22 +1616,56 @@ func (tsm *TailscaleService) syncRemotePodRules(localPodCIDR string) error {
 		}
 	}
 
-	if found {
-		return nil
+	if !found {
+		nr := netlink.NewRule()
+		nr.Priority = remotePodRulePrefBase
+		nr.Table = remotePodRuleTable
+		nr.Dst = &net.IPNet{
+			IP:   net.IP(base.Addr().AsSlice()),
+			Mask: net.CIDRMask(base.Bits(), base.Addr().BitLen()),
+		}
+		if err := netlink.RuleAdd(nr); err != nil {
+			return fmt.Errorf("failed to add pod base rule to %s lookup %d pref %d: %w",
+				base, remotePodRuleTable, remotePodRulePrefBase, err)
+		}
+		logging.Infof("Added pod base rule: to %s lookup %d priority %d", base, remotePodRuleTable, remotePodRulePrefBase)
 	}
 
-	nr := netlink.NewRule()
-	nr.Priority = remotePodRulePrefBase
-	nr.Table = remotePodRuleTable
-	nr.Dst = &net.IPNet{
-		IP:   net.IP(base.Addr().AsSlice()),
-		Mask: net.CIDRMask(base.Bits(), base.Addr().BitLen()),
+	// 3160: from <POD_CIDR> lookup 53 —— 回程必需。
+	//
+	// 本机 Pod 发往 tailnet IP（10.2.x）的包，典型场景是远端节点经 envoy 访问本机
+	// traefik 后、traefik pod 回给 10.2.x 的响应。若按默认规则落到宿主 tailscaled
+	// 的 table 52，宿主的 tailscaled 会因源地址 10.42.x 不属于它自己的地址或宣告
+	// 网段而丢包，表现为“请求能到、回程全无”。
+	// 指到 table 53 即由 headcni 的 tailscaled 发出（它宣告了该 Pod 网段，源地址
+	// 合法），跨节点 Pod↔宿主双向才通。
+	srcFound := false
+	for _, r := range rules {
+		if r.Priority != podSourceRulePref || r.Table != remotePodRuleTable {
+			continue
+		}
+		if r.Src == nil || r.Dst != nil {
+			continue
+		}
+		if p, err := netip.ParsePrefix(r.Src.String()); err == nil && p.Masked() == base {
+			srcFound = true
+			break
+		}
 	}
-	if err := netlink.RuleAdd(nr); err != nil {
-		return fmt.Errorf("failed to add pod base rule to %s lookup %d pref %d: %w",
-			base, remotePodRuleTable, remotePodRulePrefBase, err)
+	if !srcFound {
+		nr := netlink.NewRule()
+		nr.Priority = podSourceRulePref
+		nr.Table = remotePodRuleTable
+		nr.Src = &net.IPNet{
+			IP:   net.IP(base.Addr().AsSlice()),
+			Mask: net.CIDRMask(base.Bits(), base.Addr().BitLen()),
+		}
+		if err := netlink.RuleAdd(nr); err != nil {
+			return fmt.Errorf("failed to add pod source rule from %s lookup %d pref %d: %w",
+				base, remotePodRuleTable, podSourceRulePref, err)
+		}
+		logging.Infof("Added pod source rule: from %s lookup %d priority %d", base, remotePodRuleTable, podSourceRulePref)
 	}
-	logging.Infof("Added pod base rule: to %s lookup %d priority %d", base, remotePodRuleTable, remotePodRulePrefBase)
 	return nil
 }
 
