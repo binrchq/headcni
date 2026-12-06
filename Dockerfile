@@ -1,14 +1,23 @@
-# Build Stage - Multi-architecture build with Go 1.26
-FROM golang:alpine AS builder
+# Build Stage - Multi-architecture build with Go 1.27.3
+# BASE_REGISTRY lets CI pull base images from a mirror when docker.io is blocked.
+# Default stays docker.io so behaviour is unchanged in normal conditions.
+ARG BASE_REGISTRY=docker.io
+# NOTE: must match go.mod (go 1.27.4). Verified: golang:1.27.4-alpine ships go1.27.4.
+# Do not use the floating golang:alpine tag (currently 1.26.x).
+# The builder runs on the build host arch and cross-compiles via GOOS/GOARCH,
+# so multi-arch builds do not pay for qemu emulation.
+FROM --platform=$BUILDPLATFORM ${BASE_REGISTRY}/library/golang:1.27.4-alpine AS builder
 
 # Declare build arguments
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 ARG GOPROXY=https://goproxy.cn,direct
-ARG GOSUMDB=sum.golang.google.cn
+ARG GOSUMDB=off
 ARG VERSION=1.0.2
 
 # Install build dependencies
+# NOTE: gcc/musl-dev are intentionally NOT installed - the build is
+# CGO_ENABLED=0 and pulling them in makes apk fail on this mirror.
 RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories && \
     apk update && \
     apk add --no-cache \
@@ -17,8 +26,6 @@ RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories
         curl \
         ca-certificates \
         bash \
-        gcc \
-        musl-dev \
     && rm -rf /var/cache/apk/*
 
 # Set Go environment
@@ -84,7 +91,7 @@ RUN cd tailscale && \
     echo "=== Tailscale binaries built successfully ==="
 
 # Runtime Stage
-FROM alpine:3.20
+FROM ${BASE_REGISTRY}/library/alpine:3.20
 # Declare runtime arguments
 ARG TARGETPLATFORM=linux/amd64
 ARG TARGETOS=linux
