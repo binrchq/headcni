@@ -11,7 +11,6 @@ import (
 	coreV1 "k8s.io/api/core/v1"
 
 	"binrc.com/headcni/pkg/constants"
-	"binrc.com/headcni/pkg/headscale"
 	"binrc.com/headcni/pkg/k8s"
 	"binrc.com/headcni/pkg/logging"
 )
@@ -335,13 +334,13 @@ func (s *PodMonitoringService) checkHeadscaleRouteStatus(podCIDR string) error {
 	}
 
 	// 获取所有路由
-	routes, err := headscaleClient.GetRoutes(context.Background())
+	routes, err := listHeadscaleRoutes(context.Background(), headscaleClient)
 	if err != nil {
 		return fmt.Errorf("failed to get Headscale routes: %v", err)
 	}
 
 	// 查找匹配的路由并检查是否启用
-	for _, route := range routes.Routes {
+	for _, route := range routes {
 		if route.Prefix == podCIDR {
 			if route.Enabled {
 				logging.Debugf("Pod CIDR %s found and enabled in Headscale", podCIDR)
@@ -486,14 +485,14 @@ func (s *PodMonitoringService) updateHeadscaleRoutes(podCIDR string) error {
 	}
 
 	// 1. 获取所有路由
-	routesResp, err := headscaleClient.GetRoutes(context.Background())
+	routes, err := listHeadscaleRoutes(context.Background(), headscaleClient)
 	if err != nil {
 		return fmt.Errorf("failed to get routes from Headscale: %v", err)
 	}
 
 	// 2. 查找匹配的路由
-	var targetRoute *headscale.Route
-	for _, route := range routesResp.Routes {
+	var targetRoute *hsRoute
+	for _, route := range routes {
 		if route.Prefix == podCIDR {
 			targetRoute = &route
 			break
@@ -513,7 +512,7 @@ func (s *PodMonitoringService) updateHeadscaleRoutes(podCIDR string) error {
 
 	// 4. 启用路由
 	logging.Infof("Enabling route %s in Headscale", targetRoute.ID)
-	if err := headscaleClient.EnableRoute(context.Background(), targetRoute.ID); err != nil {
+	if err := enableHeadscaleRoute(context.Background(), headscaleClient, targetRoute.NodeID, targetRoute.Prefix); err != nil {
 		return fmt.Errorf("failed to enable route %s in Headscale: %v", targetRoute.ID, err)
 	}
 

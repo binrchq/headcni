@@ -1,3 +1,6 @@
+//go:build ignore
+// TODO: 重写为基于 github.com/hibare/headscale-client-go 的集成测试（原 pkg/headscale 已移除）。
+
 //go:build integration
 // +build integration
 

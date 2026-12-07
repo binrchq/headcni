@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"binrc.com/headcni/pkg/constants"
-	"binrc.com/headcni/pkg/headscale"
+	hnodes "github.com/hibare/headscale-client-go/v1/nodes"
 	"binrc.com/headcni/pkg/logging"
 )
 
@@ -174,7 +174,7 @@ func (s *HeadscaleHealthService) performHealthCheck(ctx context.Context) error {
 	}
 
 	// 获取路由列表验证 API 有效性
-	routesResp, err := headscaleClient.GetRoutes(ctx)
+	routes, err := listHeadscaleRoutes(ctx, headscaleClient)
 	if err != nil {
 		s.updateHealthCheckStats(false, err)
 		healthMgr := GetGlobalHealthManager()
@@ -204,7 +204,7 @@ func (s *HeadscaleHealthService) performHealthCheck(ctx context.Context) error {
 		}
 	}
 	// 2. 检查路由冲突
-	if err := s.checkLocalRouteConflicts(ctx, routesResp.Routes, hostname); err != nil {
+	if err := s.checkLocalRouteConflicts(ctx, routes, hostname); err != nil {
 		logging.Warnf("Local route conflict detected: %v", err)
 		// 本地路由冲突不影响健康状态，但需要记录
 	}
@@ -237,7 +237,7 @@ func (s *HeadscaleHealthService) updateHealthCheckStats(success bool, err error)
 }
 
 // checkLocalRouteConflicts 检查本机在云端开启的路由冲突
-func (s *HeadscaleHealthService) checkLocalRouteConflicts(ctx context.Context, headscaleRoutes []headscale.Route, hostname string) error {
+func (s *HeadscaleHealthService) checkLocalRouteConflicts(ctx context.Context, headscaleRoutes []hsRoute, hostname string) error {
 	var conflicts []string
 	var conflictDetails []map[string]interface{}
 
@@ -249,8 +249,8 @@ func (s *HeadscaleHealthService) checkLocalRouteConflicts(ctx context.Context, h
 	}
 
 	// 2. 分离本机路由和其他机器路由
-	var localRoutes []headscale.Route
-	var otherMachineRoutes []headscale.Route
+	var localRoutes []hsRoute
+	var otherMachineRoutes []hsRoute
 
 	for _, route := range headscaleRoutes {
 		if s.isLocalRoute(route, localNodeInfo) {
@@ -319,13 +319,13 @@ func (s *HeadscaleHealthService) checkLocalRouteConflicts(ctx context.Context, h
 }
 
 // 获取当前主机名对于的节点信息
-func (s *HeadscaleHealthService) getLocalNodeInfoByHostname(ctx context.Context, hostname string) (*headscale.Node, error) {
+func (s *HeadscaleHealthService) getLocalNodeInfoByHostname(ctx context.Context, hostname string) (*hnodes.Node, error) {
 	headscaleClient := s.preparer.GetHeadscaleClient()
 	if headscaleClient == nil {
 		return nil, fmt.Errorf("headscale client not available")
 	}
 
-	nodesResp, err := headscaleClient.ListNodes(ctx, "")
+	nodesResp, err := headscaleClient.Nodes().List(ctx, hnodes.NodeListFilter{})
 	if err != nil {
 		return nil, fmt.Errorf("无法获取节点列表: %v", err)
 	}
@@ -340,7 +340,7 @@ func (s *HeadscaleHealthService) getLocalNodeInfoByHostname(ctx context.Context,
 }
 
 // isLocalRoute 判断路由是否属于本机
-func (s *HeadscaleHealthService) isLocalRoute(route headscale.Route, localNode *headscale.Node) bool {
+func (s *HeadscaleHealthService) isLocalRoute(route hsRoute, localNode *hnodes.Node) bool {
 	// 通过节点ID判断路由归属
 	return route.Node.ID == localNode.ID
 }

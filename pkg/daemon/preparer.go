@@ -12,7 +12,7 @@ import (
 	"binrc.com/headcni/pkg/backend/tailscale"
 	"binrc.com/headcni/pkg/cni"
 	"binrc.com/headcni/pkg/constants"
-	"binrc.com/headcni/pkg/headscale"
+	hclient "github.com/hibare/headscale-client-go/v1/client"
 	"binrc.com/headcni/pkg/ip"
 	"binrc.com/headcni/pkg/ipam"
 	"binrc.com/headcni/pkg/k8s"
@@ -30,7 +30,7 @@ type Preparer struct {
 	oldConfig *config.Config
 
 	// 客户端
-	headscaleClient *headscale.Client
+	headscaleClient hclient.ClientInterface
 	tailscaleClient *tailscale.SimpleClient
 	k8sClient       k8s.Client
 
@@ -96,7 +96,7 @@ func (p *Preparer) prepare() error {
 	p.cniConfigManager = cniConfigManager
 
 	// 3. 准备 Headscale 客户端
-	headscaleClient, err := headscale.NewClient(&p.config.Headscale)
+	headscaleClient, err := newHeadscaleClient(&p.config.Headscale)
 	if err != nil {
 		return fmt.Errorf("failed to create headscale client: %w", err)
 	}
@@ -427,7 +427,7 @@ func (p *Preparer) addCleanup(cleanup func() error) {
 }
 
 // Getter 方法
-func (p *Preparer) GetHeadscaleClient() *headscale.Client       { return p.headscaleClient }
+func (p *Preparer) GetHeadscaleClient() hclient.ClientInterface       { return p.headscaleClient }
 func (p *Preparer) GetTailscaleClient() *tailscale.SimpleClient { return p.tailscaleClient }
 func (p *Preparer) GetK8sClient() k8s.Client                    { return p.k8sClient }
 func (p *Preparer) GetIPAMManager() *ipam.IPAMManager           { return p.ipamManager }
@@ -540,7 +540,7 @@ func (p *Preparer) transactionalUpdate(newConfig *config.Config, changes []strin
 
 // componentBackup 组件备份结构
 type componentBackup struct {
-	headscaleClient  *headscale.Client
+	headscaleClient  hclient.ClientInterface
 	tailscaleClient  *tailscale.SimpleClient
 	cniConfigManager *cni.CNIConfigManager
 	config           *config.Config
@@ -693,7 +693,7 @@ func (p *Preparer) recreateAffectedComponents(changes []string) error {
 	// 重新创建 Headscale 客户端
 	if needRecreateHeadscale {
 		logging.Infof("重新创建 Headscale 客户端...")
-		headscaleClient, err := headscale.NewClient(&p.config.Headscale)
+		headscaleClient, err := newHeadscaleClient(&p.config.Headscale)
 		if err != nil {
 			return fmt.Errorf("failed to recreate headscale client: %v", err)
 		}

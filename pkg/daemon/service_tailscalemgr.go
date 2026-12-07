@@ -18,7 +18,9 @@ import (
 	"binrc.com/headcni/cmd/daemon/config"
 	"binrc.com/headcni/pkg/backend/tailscale"
 	"binrc.com/headcni/pkg/constants"
-	"binrc.com/headcni/pkg/headscale"
+	hnodes "github.com/hibare/headscale-client-go/v1/nodes"
+	hpreauth "github.com/hibare/headscale-client-go/v1/preauthkeys"
+	husers "github.com/hibare/headscale-client-go/v1/users"
 	"binrc.com/headcni/pkg/logging"
 	"binrc.com/headcni/pkg/utils"
 	"github.com/vishvananda/netlink"
@@ -2040,8 +2042,8 @@ func (tsm *TailscaleService) refreshAuthKeyFromHeadscale() error {
 
 	// 查询用户以获取数值ID (新版 Headscale 预授权密钥需要用户的数值ID，不能使用用户名字符串)
 	finalUser := user
-	usersResp, err := tsm.preparer.GetHeadscaleClient().ListUsers(context.Background(), "", user, "")
-	if err == nil && usersResp != nil {
+	usersResp, err := tsm.preparer.GetHeadscaleClient().Users().List(context.Background(), husers.UserListFilter{Name: user})
+	if err == nil {
 		for _, u := range usersResp.Users {
 			if u.Name == user {
 				finalUser = u.ID
@@ -2056,20 +2058,20 @@ func (tsm *TailscaleService) refreshAuthKeyFromHeadscale() error {
 	logging.Infof("为用户创建预授权密钥: %s (ID: %s), 标签: %v", user, finalUser, aclTags)
 
 	// 创建预授权密钥请求
-	preAuthKeyReq := &headscale.CreatePreAuthKeyRequest{
+	preAuthKeyReq := &hpreauth.CreatePreAuthKeyRequest{
 		User:       finalUser,
 		Reusable:   false, // 一次性使用
 		Ephemeral:  false, // 非临时节点
-		AclTags:    aclTags,
+		ACLTags:    aclTags,
 		Expiration: time.Now().Add(24 * time.Hour), // 24小时有效期
 	}
 
 	// 从 Headscale 创建新的预授权密钥，带重试机制
-	var preAuthResp *headscale.CreatePreAuthKeyResponse
+	var preAuthResp hpreauth.PreAuthKeyResponse
 	maxRetries := 3
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		var err error
-		preAuthResp, err = tsm.preparer.GetHeadscaleClient().CreatePreAuthKey(context.Background(), preAuthKeyReq)
+		preAuthResp, err = tsm.preparer.GetHeadscaleClient().PreAuthKeys().Create(context.Background(), *preAuthKeyReq)
 		if err == nil {
 			break
 		}
@@ -2207,17 +2209,17 @@ func (tsm *TailscaleService) checkHeadscaleRoutes() error {
 	}
 
 	// 检查 Headscale 路由
-	routes, err := tsm.preparer.GetHeadscaleClient().GetRoutes(context.Background())
+	routes, err := listHeadscaleRoutes(context.Background(), tsm.preparer.GetHeadscaleClient())
 	if err != nil {
 		return fmt.Errorf("failed to get headscale routes: %v", err)
 	}
 
 	// 查找本地 Pod CIDR 路由
-	for _, route := range routes.Routes {
+	for _, route := range routes {
 		if route.Prefix == podLocalCIDR {
 			if !route.Enabled {
 				// 启用路由
-				if err := tsm.preparer.GetHeadscaleClient().EnableRoute(context.Background(), route.ID); err != nil {
+				if err := enableHeadscaleRoute(context.Background(), tsm.preparer.GetHeadscaleClient(), route.NodeID, route.Prefix); err != nil {
 					return fmt.Errorf("failed to enable route %s: %v", route.Prefix, err)
 				}
 				logging.Infof("Enabled route for local Pod CIDR: %s", podLocalCIDR)
@@ -2234,7 +2236,7 @@ func (tsm *TailscaleService) manageHeadscaleRoutes(podLocalCIDR, tailscaleIP str
 	logging.Infof("Managing Headscale routes for CIDR: %s, IP: %s", podLocalCIDR, tailscaleIP)
 
 	// 获取所有路由
-	routes, err := tsm.preparer.GetHeadscaleClient().GetRoutes(context.Background())
+	routes, err := listHeadscaleRoutes(context.Background(), tsm.preparer.GetHeadscaleClient())
 	if err != nil {
 		return fmt.Errorf("failed to get routes: %v", err)
 	}
@@ -2243,7 +2245,7 @@ func (tsm *TailscaleService) manageHeadscaleRoutes(podLocalCIDR, tailscaleIP str
 	// 切勿对其它节点的路由调用 EnableRoute —— Headscale 的路由批准是全局生效的，
 	// 那会绕过路由审批、批准整个 tailnet 的所有子网路由，造成路由劫持/冲突，
 	// 并在每个 setup 周期对已启用路由重复发起大量多余的云端 API 调用。
-	for _, route := range routes.Routes {
+	for _, route := range routes {
 		if route.Prefix != podLocalCIDR {
 			continue
 		}
@@ -2251,7 +2253,7 @@ func (tsm *TailscaleService) manageHeadscaleRoutes(podLocalCIDR, tailscaleIP str
 			logging.Infof("Route %s is already enabled for our node", route.Prefix)
 		} else {
 			logging.Infof("Enabling route %s for our node", route.Prefix)
-			if err := tsm.preparer.GetHeadscaleClient().EnableRoute(context.Background(), route.ID); err != nil {
+			if err := enableHeadscaleRoute(context.Background(), tsm.preparer.GetHeadscaleClient(), route.NodeID, route.Prefix); err != nil {
 				logging.Warnf("Failed to enable route %s: %v", route.ID, err)
 			}
 		}
@@ -2313,7 +2315,7 @@ func (tsm *TailscaleService) getCurrentNodeID() (string, error) {
 	}
 
 	// 从 Headscale 获取所有节点，找到匹配的节点
-	nodes, err := tsm.preparer.GetHeadscaleClient().ListNodes(context.Background(), "")
+	nodes, err := tsm.preparer.GetHeadscaleClient().Nodes().List(context.Background(), hnodes.NodeListFilter{})
 	if err != nil {
 		return "", fmt.Errorf("failed to list nodes: %v", err)
 	}
@@ -2353,13 +2355,13 @@ func (tsm *TailscaleService) waitForRouteSync(podLocalCIDR string) error {
 
 	condition := func() (bool, error) {
 		// 检查路由是否已同步
-		allRoutes, err := tsm.preparer.GetHeadscaleClient().GetRoutes(context.Background())
+		allRoutes, err := listHeadscaleRoutes(context.Background(), tsm.preparer.GetHeadscaleClient())
 		if err != nil {
 			return false, err
 		}
 
 		// 查找我们的路由
-		for _, route := range allRoutes.Routes {
+		for _, route := range allRoutes {
 			if route.Node.ID == nodeID && route.Prefix == podLocalCIDR {
 				logging.Infof("Route %s synced to Headscale (Advertised: %v)", podLocalCIDR, route.Advertised)
 				return true, nil

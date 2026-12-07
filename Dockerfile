@@ -39,9 +39,9 @@ WORKDIR /app
 # Copy source code
 COPY . .
 
-# Tailscale is already included (tailscale fine-tuned v1.104.5)
+# Tailscale is already included (tailscale fine-tuned v1.106.4)
 RUN cd tailscale && \
-    echo "=== Tailscale version: v1.104.5 (fine-tuned)" && \
+    echo "=== Tailscale version: v1.106.4 (fine-tuned)" && \
     ls -la cmd/
 
 # Build main project binary (headcni-daemon)
@@ -71,9 +71,10 @@ RUN echo "=== Building headcni-ipam plugin ===" && \
     ls -lh /app/bin/headcni-ipam
 
 # Build Tailscale binaries from fine-tuned version
+# keep BRANCH_NAME in sync with the tailscale/ fork tag
 RUN cd tailscale && \
-    BRANCH_NAME="v1.104.5-fine-tuned" && \
-    COMMIT_HASH=$(git rev-parse HEAD 2>/dev/null || echo "v1.104.5") && \
+    BRANCH_NAME="v1.106.4-fine-tuned" && \
+    COMMIT_HASH=$(git rev-parse HEAD 2>/dev/null || echo "v1.106.4") && \
     echo "=== Building Tailscale for $TARGETOS/$TARGETARCH ===" && \
     echo "    Version: $BRANCH_NAME" && \
     echo "    Commit: $COMMIT_HASH" && \

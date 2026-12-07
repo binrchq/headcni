@@ -10,7 +10,6 @@ import (
 
 	"binrc.com/headcni/pkg/cni"
 	"binrc.com/headcni/pkg/constants"
-	"binrc.com/headcni/pkg/headscale"
 	"binrc.com/headcni/pkg/logging"
 )
 
@@ -329,14 +328,14 @@ func (s *CNIService) enableHeadscaleRoute(podLocalCIDR string) error {
 	}
 
 	// 获取所有路由
-	routesResp, err := headscaleClient.GetRoutes(context.Background())
+	routes, err := listHeadscaleRoutes(context.Background(), headscaleClient)
 	if err != nil {
 		return fmt.Errorf("failed to get routes from Headscale: %v", err)
 	}
 
 	// 查找匹配的路由
-	var targetRoute *headscale.Route
-	for _, route := range routesResp.Routes {
+	var targetRoute *hsRoute
+	for _, route := range routes {
 		if route.Prefix == podLocalCIDR {
 			targetRoute = &route
 			break
@@ -354,7 +353,7 @@ func (s *CNIService) enableHeadscaleRoute(podLocalCIDR string) error {
 	}
 
 	// 启用路由
-	if err := headscaleClient.EnableRoute(context.Background(), targetRoute.ID); err != nil {
+	if err := enableHeadscaleRoute(context.Background(), headscaleClient, targetRoute.NodeID, targetRoute.Prefix); err != nil {
 		return fmt.Errorf("failed to enable route %s: %v", targetRoute.ID, err)
 	}
 
@@ -443,13 +442,13 @@ func (s *CNIService) checkHeadscaleRouteStatus(podLocalCIDR string) (bool, error
 	}
 
 	// 获取所有路由
-	routes, err := headscaleClient.GetRoutes(context.Background())
+	routes, err := listHeadscaleRoutes(context.Background(), headscaleClient)
 	if err != nil {
 		return false, fmt.Errorf("failed to get Headscale routes: %v", err)
 	}
 
 	// 查找匹配的路由并检查是否启用
-	for _, route := range routes.Routes {
+	for _, route := range routes {
 		if strings.TrimSpace(route.Prefix) == strings.TrimSpace(podLocalCIDR) {
 			if route.Enabled {
 				logging.Infof("Found enabled route %s in Headscale (ID: %s)", podLocalCIDR, route.ID)
